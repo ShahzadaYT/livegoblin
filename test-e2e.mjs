@@ -99,6 +99,8 @@ async function main() {
     });
 
     await check('Security: CSRF Origin Guard, RTMP Validation & Key Masking', async () => {
+      const badJson = await req('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{bad_json' });
+      assert.equal(badJson.status, 400);
       const csrf = await req('/api/ai/trigger', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },

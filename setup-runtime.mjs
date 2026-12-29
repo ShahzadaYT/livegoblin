@@ -45,8 +45,20 @@ async function main() {
   fs.writeFileSync(ZIP_PATH, buf);
 
   emit('extracting', 'Extracting portable OBS runtime...');
-  await runPs(`Expand-Archive -Path '${ZIP_PATH}' -DestinationPath '${RUNTIME_DIR}' -Force`);
+  try {
+    await new Promise((resolve, reject) => {
+      execFile('tar', ['-xf', ZIP_PATH, '-C', RUNTIME_DIR], { timeout: 600000 }, (err, _out, stderr) => {
+        if (err) reject(new Error(stderr || err.message));
+        else resolve();
+      });
+    });
+  } catch {
+    await runPs(`Expand-Archive -Path '${ZIP_PATH}' -DestinationPath '${RUNTIME_DIR}' -Force`);
+  }
   try { fs.unlinkSync(ZIP_PATH); } catch {}
+  if (!fs.existsSync(OBS_EXE)) {
+    throw new Error('Extraction completed but obs64.exe was not found in runtime/obs/bin/64bit/.');
+  }
 
   // Enable portable mode and pre-configure OBS WebSocket v5 (no manual setup needed)
   fs.writeFileSync(path.join(RUNTIME_DIR, 'portable_mode.txt'), '', 'utf8');

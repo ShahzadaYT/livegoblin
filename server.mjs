@@ -733,6 +733,12 @@ async function createStarterScenes() {
   } catch {
     // Input may already exist.
   }
+  try {
+    const vid = await obs.call('GetVideoSettings');
+    if (vid.outputWidth === 1280 && vid.outputHeight === 720 && Math.round(vid.fpsNumerator / Math.max(1, vid.fpsDenominator)) <= 30) {
+      await obs.call('SetVideoSettings', VIDEO_PRESETS['1080p60']);
+    }
+  } catch {}
   await obs.call('SetCurrentProgramScene', { sceneName: 'Live Scene' });
   await refreshObsState();
   return state.obs;
@@ -1439,13 +1445,27 @@ const server = http.createServer(async (req, res) => {
       if (!spec) return sendJson(res, 400, { error: 'Unknown source preset' });
       const sceneName = body.sceneName || state.obs.currentScene;
       const sourceName = String(body.sourceName || `${body.kind}-${Date.now().toString().slice(-3)}`).trim();
-      await obs.call('CreateInput', {
-        sceneName,
-        inputName: sourceName,
-        inputKind: spec.obsKind,
-        inputSettings: { ...spec.settings, ...(body.settings || {}) },
-        sceneItemEnabled: true
-      });
+      try {
+        await obs.call('CreateInput', {
+          sceneName,
+          inputName: sourceName,
+          inputKind: spec.obsKind,
+          inputSettings: { ...spec.settings, ...(body.settings || {}) },
+          sceneItemEnabled: true
+        });
+      } catch (err) {
+        if (/already exists/i.test(err?.message || '')) {
+          await obs.call('CreateInput', {
+            sceneName,
+            inputName: `${sourceName}-${Date.now().toString().slice(-3)}`,
+            inputKind: spec.obsKind,
+            inputSettings: { ...spec.settings, ...(body.settings || {}) },
+            sceneItemEnabled: true
+          });
+        } else {
+          return sendJson(res, 400, { error: err?.message || 'Failed to add source' });
+        }
+      }
       await refreshObsState();
       return sendJson(res, 200, state.obs);
     }
@@ -1798,7 +1818,9 @@ const server = http.createServer(async (req, res) => {
       });
       micProc.stderr.on('data', (chunk) => {
         const msg = chunk.toString().trim();
-        if (msg && !state.mic.lastError) state.mic.lastError = msg.slice(-200);
+        if (msg && !state.mic.lastError && /(error|exception|traceback|failed)/i.test(msg)) {
+          state.mic.lastError = msg.slice(-200);
+        }
       });
       micProc.on('error', (err) => {
         micProc = null;
@@ -1964,7 +1986,8 @@ const server = http.createServer(async (req, res) => {
     }
     return sendJson(res, 404, { error: 'Not found' });
   } catch (err) {
-    return sendJson(res, 500, { error: err?.message || 'Server error' });
+    const code = (err?.message === 'Invalid JSON' || err?.message === 'Body too large') ? 400 : 500;
+    return sendJson(res, code, { error: err?.message || 'Server error' });
   }
 });
 

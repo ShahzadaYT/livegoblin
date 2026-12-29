@@ -53,9 +53,9 @@
     .stage-card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
     .stage-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--panel-2); }
     .canvas-wrap { flex: 1; display: flex; align-items: center; justify-content: center; gap: 16px; background: #05070a; padding: 10px 14px; min-height: 0; }
-    .preview-frame { position: relative; background: #0c1118; border: 1px solid #1e293b; border-radius: 12px; overflow: hidden; display: grid; place-items: center; height: 100%; max-width: 100%; }
-    .preview-frame.r16x9 { aspect-ratio: 16 / 9; }
-    .preview-frame.r9x16 { aspect-ratio: 9 / 16; }
+    .preview-frame { position: relative; background: #0c1118; border: 1px solid #1e293b; border-radius: 12px; overflow: hidden; display: grid; place-items: center; max-height: 100%; max-width: 100%; }
+    .preview-frame.r16x9 { aspect-ratio: 16 / 9; flex: 1 1 0; height: auto; width: auto; }
+    .preview-frame.r9x16 { aspect-ratio: 9 / 16; height: 100%; width: auto; flex: 0 0 auto; }
     .preview-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
     .cam-pip-guide {
       position: absolute; top: 44%; right: 14px; width: 19%; aspect-ratio: 16 / 10;
@@ -184,7 +184,7 @@
                 <button id="studioTransBtn" class="mini-btn" style="display:none" onclick="post('/api/obs/studio-transition')">Transition →</button>
               </div>
               <div class="row" id="dualControls" style="display:none">
-                <select id="verticalSceneSelect" title="Mobile 9:16 Scene" style="display:none;padding:3px 6px;font-size:11px" onchange="saveDualPrefs()"></select>
+                <select id="verticalSceneSelect" title="Mobile 9:16 Scene" style="display:none;padding:3px 6px;font-size:11px;white-space:nowrap;max-width:165px" onchange="saveDualPrefs()"></select>
                 <select id="mobileLayoutSelect" title="Mobile 9:16 Overlay Safe Zone" style="padding:3px 6px;font-size:11px" onchange="saveDualPrefs()">
                   <option value="compact">TikTok: Safe Compact</option>
                   <option value="split">TikTok: Split Cam/Game</option>
@@ -443,7 +443,7 @@
           </div>
           <div id="micLastHeard" class="msg" style="font-size:12px;color:var(--muted)">Last heard: —</div>
           <h3 style="margin-top:6px">Interactive Bot Conversation Overlay (/overlay/ai)</h3>
-          <div style="height:170px;background:radial-gradient(circle at 20% 20%, #1b2838, #070a0f);border-radius:10px;border:1px solid var(--border);overflow:hidden">
+          <div style="height:215px;background:radial-gradient(circle at 20% 20%, #1b2838, #070a0f);border-radius:10px;border:1px solid var(--border);overflow:hidden">
             <iframe id="aiOverlayFrame" src="/overlay/ai" style="width:100%;height:100%;border:none;background:transparent"></iframe>
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
