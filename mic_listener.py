@@ -16,9 +16,17 @@ def emit(event: str, **data) -> None:
 
 def list_devices() -> None:
     devices = []
+    seen = set()
     for idx, dev in enumerate(sd.query_devices()):
         if dev.get("max_input_channels", 0) > 0:
-            devices.append({"id": idx, "name": dev["name"], "channels": dev["max_input_channels"]})
+            name = " ".join(str(dev.get("name", "")).split()).strip()
+            if not name or name.endswith("()"):
+                continue
+            key = name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            devices.append({"id": idx, "name": name, "channels": dev["max_input_channels"]})
     print(json.dumps({"devices": devices}), flush=True)
 
 

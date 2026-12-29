@@ -64,8 +64,9 @@
       font-size: 10px; font-weight: 700; letter-spacing: .06em; color: rgba(148, 163, 184, 0.7);
       pointer-events: none; z-index: 2; text-transform: uppercase;
     }
+    .cam-pip-guide.cam-9x16 { left: 50%; right: auto; top: auto; bottom: 27%; transform: translateX(-50%); width: 42%; aspect-ratio: 16 / 9; }
     .stage-overlay-frame { position: absolute; top: 0; left: 0; border: none; pointer-events: none; z-index: 3; background: transparent; transform-origin: top left; }
-    .placeholder { text-align: center; padding: 16px; color: var(--muted); max-width: 360px; }
+    .placeholder { text-align: center; padding: 16px; color: var(--muted); max-width: 56%; margin-right: auto; margin-left: 8%; }
     .placeholder h3 { margin: 0 0 6px; color: var(--text); font-size: 14px; }
 
     /* Mini Feed (Streamlabs style) */
@@ -74,7 +75,7 @@
       display: flex; flex-direction: column; overflow: hidden; min-height: 0;
     }
     .mini-list { flex: 1; overflow-y: auto; padding: 5px 10px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
-    .mini-item { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mini-item { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; line-height: 1.45; padding: 1px 0; }
     .mini-item strong { color: var(--text); }
 
     /* Bottom 3-Column Dock */
@@ -192,7 +193,7 @@
                 <button class="mini-btn" onclick="setupDualScene()" title="Create 9:16 Scene in OBS">+ 9:16</button>
               </div>
               <div class="row">
-                <span id="stageEnginePill" class="mini-btn" style="cursor:default;color:var(--teal);border-color:rgba(45,212,191,0.35)">Engine: Ready</span>
+                <span id="stageEnginePill" class="mini-btn" onclick="openSettings()" style="cursor:pointer;color:var(--teal);border-color:rgba(45,212,191,0.35)">Engine: Ready</span>
               </div>
             </div>
             <div class="canvas-wrap">
@@ -207,6 +208,7 @@
               </div>
               <div id="previewFrame2" class="preview-frame r9x16" style="display:none">
                 <img id="previewImg2" style="display:none" alt="TikTok 9:16 Preview" />
+                <div class="cam-pip-guide cam-9x16">Cam</div>
                 <span id="dualPlaceholder" style="display:none;color:var(--muted);font-size:11px;padding:8px;text-align:center">TikTok 9:16</span>
                 <iframe id="stageOv9" class="stage-overlay-frame" style="width:1080px;height:1920px" src="/overlay?layout=9x16"></iframe>
               </div>
@@ -324,7 +326,7 @@
                 </select>
               </label>
             </div>
-            <label>Background Opacity (<span id="ovOpacityVal">86</span>%)
+            <label><span style="white-space:nowrap">Background Opacity (<span id="ovOpacityVal">86</span>%)</span>
               <input id="ovOpacity" type="range" min="20" max="100" value="86" oninput="document.getElementById('ovOpacityVal').textContent=this.value" onchange="saveOverlayTheme()" />
             </label>
             <div class="row">
@@ -335,7 +337,7 @@
                   <option value="top-left">Top-Left</option>
                 </select>
               </label>
-              <label style="flex:1">Overlay Scale (<span id="ovScaleVal">100</span>%)
+              <label style="flex:1"><span style="white-space:nowrap">Overlay Scale (<span id="ovScaleVal">100</span>%)</span>
                 <input id="ovScale" type="range" min="80" max="125" value="100" oninput="document.getElementById('ovScaleVal').textContent=this.value" onchange="saveOverlayTheme()" />
               </label>
             </div>
@@ -793,11 +795,11 @@
         document.getElementById('obsDot').className = 'dot ok';
         document.getElementById('obsStatusText').textContent = 'Standalone GPU Ready';
       } else {
-        if (pill) pill.textContent = obsConnected ? 'Pro Engine: Ready' : 'Pro Engine: Starting...';
-        if (phTitle) phTitle.textContent = obsConnected ? 'Pro Scene Engine Ready' : 'Starting Built-In Scene Engine...';
-        if (phBody) phBody.innerHTML = 'Scenes, sources, and overlays start automatically. Click <strong>Starter</strong> in Scenes for 1-click beginner scenes.';
+        if (pill) pill.textContent = obsConnected ? 'Pro Engine: Ready' : 'Pro Engine: Standby (Click Settings)';
+        if (phTitle) phTitle.textContent = obsConnected ? 'Pro Scene Engine Ready' : 'Pro Scene Engine Standby';
+        if (phBody) phBody.innerHTML = 'Open OBS Studio or switch to <strong>Built-In Standalone (GPU)</strong> in Settings.';
         document.getElementById('obsDot').className = 'dot' + (obsConnected ? ' ok' : '');
-        document.getElementById('obsStatusText').textContent = obsConnected ? 'Pro Engine Ready' : 'Pro Engine Starting...';
+        document.getElementById('obsStatusText').textContent = obsConnected ? 'Pro Engine Ready' : 'OBS Standby (Use Standalone or Open OBS)';
       }
     }
 
@@ -930,14 +932,14 @@
         <div>${escapeHtml(m.text)}</div>
       `;
       chatFeed.appendChild(div);
-      chatFeed.scrollTop = chatFeed.scrollHeight;
+      requestAnimationFrame(() => { chatFeed.scrollTop = chatFeed.scrollHeight; });
 
       if (miniList.firstElementChild?.textContent.startsWith('Waiting for')) miniList.innerHTML = '';
       const mini = document.createElement('div');
       mini.className = 'mini-item';
       mini.innerHTML = `<span class="badge ${bClass}">${escapeHtml(label)}</span><strong>${escapeHtml(m.user)}:</strong> ${escapeHtml(m.text)}`;
       miniList.prepend(mini);
-      while (miniList.children.length > 8) miniList.removeChild(miniList.lastChild);
+      while (miniList.children.length > 20) miniList.removeChild(miniList.lastChild);
       document.getElementById('miniCount').textContent = `${msgStore.size} events`;
 
       if (m.isAI) { playChime(); speakAi(m); }
@@ -1428,7 +1430,15 @@
     }
     async function connectSsn() { renderSsn(await post('/api/ssn/connect', { url: document.getElementById('ssnWsUrl').value })); }
     async function disconnectSsn() { renderSsn(await post('/api/ssn/disconnect')); }
-    async function connectTwitchChat() { renderChatBridge(await post('/api/chat/twitch/connect', { channel: document.getElementById('twitchChannelInput').value })); }
+    async function connectTwitchChat() {
+      const res = await post('/api/chat/twitch/connect', { channel: document.getElementById('twitchChannelInput').value });
+      if (res.error) {
+        const el = document.getElementById('twitchBridgeStatus');
+        if (el) { el.textContent = `Twitch Chat: ${res.error}`; el.style.color = '#f87171'; }
+        return;
+      }
+      renderChatBridge(res);
+    }
     async function disconnectTwitchChat() { renderChatBridge(await post('/api/chat/twitch/disconnect')); }
     async function saveAiConfig() {
       const res = await post('/api/ai/config', {
@@ -1500,7 +1510,17 @@
       else if (event === 'setup_state') renderSetupState(payload);
       else if (event === 'preferences') renderPrefs(payload);
       else if (event === 'chat_message') appendMessage(payload);
-      else if (event === 'pinned_message') document.getElementById('clearPinBtn').style.display = payload ? 'inline-block' : 'none';
+      else if (event === 'pinned_message') {
+        document.getElementById('clearPinBtn').style.display = payload ? 'inline-block' : 'none';
+        if (payload) {
+          if (miniList.firstElementChild?.textContent.startsWith('Waiting for')) miniList.innerHTML = '';
+          const feat = document.createElement('div');
+          feat.className = 'mini-item';
+          feat.innerHTML = `<span class="badge b-ai">FEATURED</span><strong>${escapeHtml(payload.user)}:</strong> ${escapeHtml(payload.text)}`;
+          miniList.prepend(feat);
+          while (miniList.children.length > 20) miniList.removeChild(miniList.lastChild);
+        }
+      }
     };
   </script>
 </body>
