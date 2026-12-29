@@ -174,8 +174,11 @@ async function main() {
       assert.ok(wsInit.payload.setup);
       const ov16 = await req('/overlay?layout=16x9');
       const ov9 = await req('/overlay?layout=9x16');
+      const ovAi = await req('/overlay/ai');
       assert.equal(ov16.status, 200);
       assert.equal(ov9.status, 200);
+      assert.equal(ovAi.status, 200);
+      assert.ok(ovAi.text.includes('Nova') && ovAi.text.includes('Rift'));
       const tw = await req('/api/overlay/test-widgets', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       assert.equal(tw.status, 200);
       const sp = await req('/api/ai/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"text":"Testing live mic context"}' });
@@ -185,7 +188,7 @@ async function main() {
     });
 
     await check('Static Integrity: DOM IDs, JS Handlers & Script Syntax', async () => {
-      for (const file of ['public/index.html', 'public/overlay.html']) {
+      for (const file of ['public/index.html', 'public/overlay.html', 'public/overlay-ai.html']) {
         const src = fs.readFileSync(file, 'utf8');
         const ids = new Set([...src.matchAll(/\bid=["']([^"']+)["']/g)].map((m) => m[1]));
         const getIds = [...src.matchAll(/getElementById\(["']([^"']+)["']\)/g)].map((m) => m[1]);

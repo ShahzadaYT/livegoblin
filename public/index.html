@@ -409,15 +409,21 @@
             <input id="aiAutoBanter" type="checkbox" /> Auto Silence-Gated Banter (Human-First Rule)
           </label>
           <label>Quiet threshold before AI chimes in (seconds) <input id="aiQuietSec" type="number" min="10" max="300" value="35" /></label>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <span style="font-size:11px;color:var(--muted)">1-Click Presets:</span>
+            <button class="mini-btn" onclick="applyAiPreset('demo')">Built-In (0 MB)</button>
+            <button class="mini-btn" onclick="applyAiPreset('cpu')">Tiny CPU (qwen2.5:1.5b · 0 GPU)</button>
+            <button class="mini-btn" onclick="applyAiPreset('groq')">Free Cloud (Groq · 0% PC)</button>
+          </div>
           <label>Provider
             <select id="aiProvider">
-              <option value="demo">Demo (Offline, 0 GPU)</option>
-              <option value="ollama">Ollama (Local)</option>
+              <option value="demo">Built-In Smart Reactor (0 MB, 0 Tokens, 0 GPU)</option>
+              <option value="ollama">Ollama CPU-Only (0 GB VRAM)</option>
               <option value="openai-compat">OpenAI-Compatible API (Groq / OpenRouter / Gemini)</option>
             </select>
           </label>
           <label>Endpoint URL <input id="aiEndpoint" placeholder="http://127.0.0.1:11434" /></label>
-          <label>Model <input id="aiModel" placeholder="llama3.2:3b" /></label>
+          <label>Model <input id="aiModel" placeholder="qwen2.5:1.5b" /></label>
           <label>API Key (stored locally only) <input id="aiKey" type="password" placeholder="Optional for Demo/Ollama" /></label>
           <label>Cooldown (seconds) <input id="aiCooldown" type="number" min="5" max="300" value="20" /></label>
           <button class="btn-teal" onclick="saveAiConfig()">Save AI Settings</button>
@@ -427,8 +433,8 @@
           <p style="color:var(--muted);margin:0">Listens to your mic on CPU so Nova &amp; Rift hear what you say while gaming.</p>
           <label>Whisper Model (CPU)
             <select id="micModel">
+              <option value="tiny.en" selected>tiny.en (Fastest, ~150 MB RAM, 0 GPU)</option>
               <option value="base.en">base.en (Balanced, English)</option>
-              <option value="tiny.en">tiny.en (Fastest, Lowest CPU)</option>
             </select>
           </label>
           <div class="row">
@@ -436,6 +442,17 @@
             <span id="micStatusText" style="color:var(--muted);font-size:12px">Status: stopped</span>
           </div>
           <div id="micLastHeard" class="msg" style="font-size:12px;color:var(--muted)">Last heard: —</div>
+          <h3 style="margin-top:6px">Interactive Bot Conversation Overlay (/overlay/ai)</h3>
+          <div style="height:170px;background:radial-gradient(circle at 20% 20%, #1b2838, #070a0f);border-radius:10px;border:1px solid var(--border);overflow:hidden">
+            <iframe id="aiOverlayFrame" src="/overlay/ai" style="width:100%;height:100%;border:none;background:transparent"></iframe>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button class="mini-btn" onclick="triggerAiPersona('nova')">Test Nova</button>
+            <button class="mini-btn" onclick="triggerAiPersona('rift')">Test Rift</button>
+            <button class="mini-btn" onclick="testMicBotReply()">Test Mic Reply</button>
+            <button class="mini-btn" onclick="copyUrl('/overlay/ai')">Copy /overlay/ai URL</button>
+            <button class="mini-btn" onclick="popOutAiOverlay()">Pop-Out</button>
+          </div>
           <h3 style="margin-top:6px">Active Personalities</h3>
           <div class="msg ai"><strong>Nova [AI]:</strong> Curious Co-Host — asks follow-ups about your game and welcomes real viewers by name.</div>
           <div class="msg ai" style="border-left-color:var(--amber)"><strong>Rift [AI]:</strong> Playful Skeptic — light banter and low-effort <code>1</code> vs <code>2</code> polls.</div>
@@ -1561,6 +1578,31 @@
       renderChatBridge(res);
     }
     async function disconnectTwitchChat() { renderChatBridge(await post('/api/chat/twitch/disconnect')); }
+    async function applyAiPreset(name) {
+      if (name === 'demo') {
+        document.getElementById('aiProvider').value = 'demo';
+        document.getElementById('aiModel').value = 'smart-reactor';
+      } else if (name === 'cpu') {
+        document.getElementById('aiProvider').value = 'ollama';
+        document.getElementById('aiEndpoint').value = 'http://127.0.0.1:11434';
+        document.getElementById('aiModel').value = 'qwen2.5:1.5b';
+      } else if (name === 'groq') {
+        document.getElementById('aiProvider').value = 'openai-compat';
+        document.getElementById('aiEndpoint').value = 'https://api.groq.com/openai/v1';
+        document.getElementById('aiModel').value = 'llama-3.1-8b-instant';
+      }
+      await saveAiConfig();
+    }
+    async function triggerAiPersona(personaId) {
+      await post('/api/ai/trigger', { force: true, personaId });
+    }
+    function popOutAiOverlay() {
+      window.open('/overlay/ai', 'LiveGoblinAICrew', 'width=460,height=260');
+    }
+    async function testMicBotReply() {
+      await post('/api/ai/speech', { text: 'We just clutched that boss fight with 1 HP left!' });
+      await post('/api/ai/trigger', { force: true, personaId: 'nova' });
+    }
     async function saveAiConfig() {
       const res = await post('/api/ai/config', {
         provider: document.getElementById('aiProvider').value,

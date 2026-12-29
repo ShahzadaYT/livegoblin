@@ -167,7 +167,7 @@ function loadConfig() {
     ai: {
       provider: 'demo',
       endpoint: 'http://127.0.0.1:11434',
-      model: 'llama3.2:3b',
+      model: 'qwen2.5:1.5b',
       apiKey: '',
       paused: false,
       cooldownSec: 20,
@@ -245,7 +245,7 @@ const state = {
   mic: {
     running: false,
     status: 'stopped',
-    model: 'base.en',
+    model: 'tiny.en',
     lastTranscript: '',
     lastError: null
   },
@@ -762,8 +762,9 @@ async function generateAiReply(persona, userPrompt) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: model || 'llama3.2:3b',
+        model: model || 'qwen2.5:1.5b',
         stream: false,
+        options: { num_gpu: 0, num_predict: 64 },
         messages: [
           { role: 'system', content: persona.systemPrompt },
           { role: 'user', content: userPrompt }
@@ -795,17 +796,60 @@ async function generateAiReply(persona, userPrompt) {
     const data = await res.json();
     return data?.choices?.[0]?.message?.content?.trim();
   }
+  const lastAiMsg = [...state.messages].reverse().find((m) => m.isAI);
+  const lastAiText = lastAiMsg ? lastAiMsg.text : '';
+  const recentSpeech = state.speechContext[state.speechContext.length - 1];
+  const hasFreshSpeech = recentSpeech && (Date.now() - state.lastSpeechAt < 45000);
+  if (hasFreshSpeech) {
+    const low = recentSpeech.toLowerCase();
+    const snippet = recentSpeech.slice(0, 60);
+    const candidates = [];
+    if (/(clutch|win|won|beat|clean|gg|nice)/.test(low)) {
+      candidates.push(
+        persona.id === 'nova' ? `Clean! "${snippet}" — chat, drop a 1 if that was pure skill!` : `Okay, I actually respect that play. Don't let it go to your head though.`
+      );
+    } else if (/(died|dead|choke|lag|bug|lost|fail|rip)/.test(low)) {
+      candidates.push(
+        persona.id === 'nova' ? `Wait, what happened there? "${snippet}" — run it back!` : `I'm not saying it was a skill issue, but chat definitely saw that.`
+      );
+    } else if (/(boss|fight|round|level|next|ready)/.test(low)) {
+      candidates.push(
+        persona.id === 'nova' ? `Locked in! Chat: 1 if we clear this, 2 if chaos wins.` : `Big talk before the fight—let's see if the plan survives 10 seconds.`
+      );
+    } else {
+      candidates.push(
+        persona.id === 'nova' ? `Wait, "${snippet}" — tell chat the real story behind that!` : `Hold on, "${snippet}"? Chat, do we actually believe that?`
+      );
+    }
+    const fresh = candidates.find((c) => c !== lastAiText);
+    if (fresh) return fresh;
+  }
+
   const realMsgs = state.messages.filter((m) => !m.isAI);
   const lastViewer = realMsgs[realMsgs.length - 1];
   if (lastViewer && Date.now() - lastViewer.ts < 60000) {
-    return persona.id === 'nova'
-      ? `Hey ${lastViewer.user} on ${lastViewer.platform}! Good to see you here—what do you think of this run so far?`
-      : `${lastViewer.user} speaks the truth! Chat, drop a 1 if you agree with ${lastViewer.user}.`;
+    const vOptions = persona.id === 'nova'
+      ? [
+          `Hey ${lastViewer.user} on ${lastViewer.platform}! Good to see you here—what do you think of this run so far?`,
+          `Yo ${lastViewer.user}! Appreciate you hanging out in ${lastViewer.platform} chat today.`
+        ]
+      : [
+          `${lastViewer.user} speaks the truth! Chat, drop a 1 if you agree with ${lastViewer.user}.`,
+          `${lastViewer.user} calling it how it is—who else is backing that?`
+        ];
+    const picked = vOptions.find((c) => c !== lastAiText);
+    if (picked) return picked;
   }
   const pool = DEMO_LINES[persona.id];
-  const line = pool[state.demoIdx % pool.length];
+  for (let i = 0; i < pool.length; i += 1) {
+    const line = pool[(state.demoIdx + i) % pool.length];
+    if (line !== lastAiText) {
+      state.demoIdx += i + 1;
+      return line;
+    }
+  }
   state.demoIdx += 1;
-  return line;
+  return pool[0];
 }
 
 async function triggerAiBanter({ force = false, personaId = null, prompt = '' } = {}) {
@@ -925,6 +969,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/') return serveFile(res, path.join(PUBLIC_DIR, 'index.html'));
     if (req.method === 'GET' && (url.pathname === '/overlay' || url.pathname === '/overlay.html')) {
       return serveFile(res, path.join(PUBLIC_DIR, 'overlay.html'));
+    }
+    if (req.method === 'GET' && (url.pathname === '/overlay/ai' || url.pathname === '/overlay-ai.html')) {
+      return serveFile(res, path.join(PUBLIC_DIR, 'overlay-ai.html'));
     }
     if (req.method === 'GET' && url.pathname === '/api/state') return sendJson(res, 200, maskedState());
     if (req.method === 'GET' && url.pathname === '/api/health') {
