@@ -1,0 +1,1210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LiveGoblin — Broadcast Studio</title>
+  <style>
+    :root {
+      --bg: #080b10; --bar: #0c1017; --panel: #0e131b; --panel-2: #151c27;
+      --border: #1d2736; --text: #e6edf3; --muted: #8b949e;
+      --teal: #2dd4bf; --cyan: #22d3ee; --amber: #f59e0b; --red: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: Inter, system-ui, -apple-system, sans-serif; font-size: 13px; overflow: hidden; }
+    .app { display: grid; grid-template-rows: 46px 1fr 48px; height: 100vh; }
+
+    /* Top Nav (Streamlabs Desktop style) */
+    .topbar {
+      background: var(--bar); border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; padding: 0 14px;
+    }
+    .nav-left { display: flex; align-items: center; gap: 8px; }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; margin-right: 10px; }
+    .logo { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, var(--teal), #0891b2); display: grid; place-items: center; color: #051316; font-size: 12px; }
+    .tab-btn {
+      background: transparent; border: none; color: var(--muted); padding: 7px 12px; border-radius: 8px;
+      cursor: pointer; font-weight: 600; font-size: 13px;
+    }
+    .tab-btn:hover { color: var(--text); background: var(--panel-2); }
+    .tab-btn.active { color: var(--teal); background: rgba(49, 196, 168, 0.14); }
+    .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+    .seg button { background: transparent; border: none; color: var(--muted); padding: 4px 9px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }
+    .seg button.active { background: var(--panel-2); color: var(--teal); }
+    .switch-pill { display: inline-flex; align-items: center; gap: 7px; padding: 4px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); cursor: pointer; font-size: 12px; color: var(--muted); }
+    .switch-pill.on { border-color: rgba(49, 196, 168, 0.55); color: var(--teal); }
+    .switch-track { width: 30px; height: 16px; border-radius: 999px; background: #293548; position: relative; transition: background .2s; }
+    .switch-pill.on .switch-track { background: var(--teal); }
+    .switch-knob { width: 12px; height: 12px; border-radius: 50%; background: #090d12; position: absolute; top: 2px; left: 2px; transition: left .2s; }
+    .switch-pill.on .switch-knob { left: 16px; }
+    .canvas-pane { display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; min-width: 0; }
+    .canvas-tag { font-size: 11px; font-weight: 700; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+
+    /* Views */
+    .workspace { min-height: 0; overflow: hidden; }
+    .view { display: none; height: 100%; }
+    .view.active { display: grid; }
+
+    /* Studio 3-Zone Layout */
+    .studio-grid { grid-template-columns: 1fr 330px; gap: 10px; padding: 10px; height: 100%; }
+    .stage-col { display: grid; grid-template-rows: 1fr 94px 220px; gap: 8px; min-height: 0; }
+
+    .stage-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+    .stage-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--panel-2); }
+    .canvas-wrap { flex: 1; display: flex; align-items: center; justify-content: center; gap: 14px; background: #05070a; padding: 10px; min-height: 0; }
+    .preview-frame { background: #0c1118; border: 1px solid #1e293b; border-radius: 8px; overflow: hidden; display: grid; place-items: center; height: 100%; max-width: 100%; }
+    .preview-frame.r16x9 { aspect-ratio: 16 / 9; }
+    .preview-frame.r9x16 { aspect-ratio: 9 / 16; }
+    .preview-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .placeholder { text-align: center; padding: 16px; color: var(--muted); max-width: 360px; }
+    .placeholder h3 { margin: 0 0 6px; color: var(--text); font-size: 14px; }
+
+    /* Mini Feed (Streamlabs style) */
+    .mini-feed {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+      display: flex; flex-direction: column; overflow: hidden; min-height: 0;
+    }
+    .mini-list { flex: 1; overflow-y: auto; padding: 5px 10px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+    .mini-item { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mini-item strong { color: var(--text); }
+
+    /* Bottom 3-Column Dock */
+    .dock-3 { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 10px; min-height: 0; }
+    .dock-box { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .dock-head {
+      padding: 6px 10px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
+      color: var(--muted); border-bottom: 1px solid var(--border); background: var(--panel-2);
+      display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    }
+    .dock-body { flex: 1; overflow-y: auto; padding: 7px; display: flex; flex-direction: column; gap: 5px; }
+    .item-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 7px; background: var(--bg); border: 1px solid transparent; cursor: pointer; }
+    .item-row:hover { border-color: #293548; }
+    .item-row.active { background: rgba(49, 196, 168, 0.12); border-color: rgba(49, 196, 168, 0.45); color: var(--teal); font-weight: 600; }
+    .mixer-row { padding: 7px 9px; border-radius: 7px; background: var(--bg); display: flex; flex-direction: column; gap: 5px; }
+    .mixer-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+    input[type="range"] { width: 100%; accent-color: var(--teal); cursor: pointer; }
+
+    /* Right Dock */
+    .chat-dock { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .chat-feed { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .msg { padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid #1b2432; line-height: 1.35; }
+    .msg.ai { border-left: 3px solid var(--cyan); }
+    .msg-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; }
+    .badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; text-transform: uppercase; margin-right: 6px; }
+    .b-twitch { background: #6441a5; } .b-youtube { background: #b91c1c; } .b-tiktok { background: #0f766e; } .b-ai { background: #0891b2; }
+    .mini-btn { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+    .mini-btn:hover { color: var(--teal); border-color: var(--teal); }
+    .chat-actions { padding: 8px 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 7px; background: var(--panel-2); }
+
+    /* Subviews & Forms */
+    .subview { padding: 18px; overflow-y: auto; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; align-content: start; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 11px; }
+    .card h3 { margin: 0; font-size: 15px; }
+    label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+    input, select, button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; font-size: 12px; }
+    button { cursor: pointer; font-weight: 600; background: var(--panel-2); }
+    button:hover { border-color: var(--teal); }
+    .btn-teal { background: var(--teal); color: #051316; border-color: var(--teal); }
+    .btn-teal:hover { background: #3dd9bc; }
+    .btn-red { background: #7f1d1d; border-color: var(--red); color: #fff; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+    /* Settings Modal */
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(0,0,0,.65); display: none; place-items: center; z-index: 50;
+    }
+    .modal-bg.open { display: grid; }
+    .modal {
+      width: min(820px, 94vw); height: min(560px, 88vh); background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; display: grid; grid-template-columns: 200px 1fr; grid-template-rows: 46px 1fr; overflow: hidden;
+    }
+    .modal-head { grid-column: 1 / 3; background: var(--bar); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 16px; font-weight: 700; }
+    .modal-nav { background: var(--bar); border-right: 1px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+    .modal-nav button { text-align: left; background: transparent; border: none; color: var(--muted); padding: 8px 10px; border-radius: 7px; }
+    .modal-nav button.active { background: rgba(49, 196, 168, 0.14); color: var(--teal); }
+    .modal-body { padding: 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .set-pane { display: none; flex-direction: column; gap: 12px; }
+    .set-pane.active { display: flex; }
+
+    /* Footer */
+    .footer { background: var(--bar); border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; padding: 0 14px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); display: inline-block; }
+    .dot.ok { background: var(--teal); box-shadow: 0 0 8px var(--teal); }
+    .stat { color: var(--muted); font-size: 12px; }
+    .stat strong { color: var(--text); }
+    .go-live { padding: 7px 20px; border-radius: 999px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="nav-left">
+        <div class="brand"><div class="logo">LG</div> LiveGoblin</div>
+        <button class="tab-btn active" onclick="switchView('studio', this)">Editor</button>
+        <button class="tab-btn" onclick="switchView('widgets', this)">Overlays &amp; Widgets</button>
+        <button class="tab-btn" onclick="switchView('ai', this)">AI Crew</button>
+        <button class="tab-btn" onclick="switchView('multi', this)">Multistream</button>
+      </div>
+      <div class="row">
+        <button id="gameSwitch" class="switch-pill" title="Game Mode (zero-blur overlay &amp; lighter preview polling)" onclick="toggleGameMode()">
+          <span>Game Mode</span>
+          <span class="switch-track"><span class="switch-knob"></span></span>
+        </button>
+        <button id="dualSwitch" class="switch-pill" title="Toggle Dual Output (PC 16:9 + Mobile 9:16)" onclick="toggleDualOutput()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="13" height="10" rx="2"/><rect x="17" y="7" width="5" height="12" rx="1"/></svg>
+          <span>Dual Output</span>
+          <span class="switch-track"><span class="switch-knob"></span></span>
+        </button>
+        <button id="studioSwitch" class="switch-pill" title="Toggle OBS Studio Mode" onclick="toggleStudioMode()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+          <span>Studio Mode</span>
+          <span class="switch-track"><span class="switch-knob"></span></span>
+        </button>
+        <button onclick="openSettings()" style="display:inline-flex;align-items:center;gap:6px">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          Settings
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- VIEW 1: EDITOR -->
+      <div id="view-studio" class="view active studio-grid">
+        <div class="stage-col">
+          <!-- Preview Stage -->
+          <section class="stage-card">
+            <div class="stage-bar">
+              <div class="row">
+                <button onclick="togglePreview()" id="previewToggleBtn">Preview: ON</button>
+                <span id="stageLabel" style="color:var(--muted);font-size:12px">PC 16:9</span>
+                <button id="studioTransBtn" class="mini-btn" style="display:none" onclick="post('/api/obs/studio-transition')">Transition →</button>
+              </div>
+              <div class="row" id="dualControls" style="display:none">
+                <select id="verticalSceneSelect" title="Mobile 9:16 Scene" onchange="saveDualPrefs()"></select>
+                <select id="mobileLayoutSelect" title="Mobile 9:16 Overlay Safe Zone" onchange="saveDualPrefs()">
+                  <option value="compact">Mobile: Safe Compact</option>
+                  <option value="split">Mobile: Split Cam/Game</option>
+                  <option value="full">Mobile: Full</option>
+                </select>
+                <button class="mini-btn" onclick="setupDualScene()">+ Setup 9:16 Scene</button>
+              </div>
+              <div class="row">
+                <button onclick="launchObs()">Launch OBS Backend</button>
+                <button class="btn-teal" onclick="connectObs()">Connect OBS</button>
+              </div>
+            </div>
+            <div class="canvas-wrap">
+              <div class="canvas-pane">
+                <div class="canvas-tag"><span>PC · 16:9</span></div>
+                <div id="previewFrame1" class="preview-frame r16x9" style="height:calc(100% - 22px)">
+                  <img id="previewImg1" style="display:none" alt="OBS Preview" />
+                  <div id="previewPlaceholder" class="placeholder">
+                    <h3>OBS Studio Backend Ready</h3>
+                    <p>Click <strong>Launch OBS Backend</strong> → <strong>Connect OBS</strong>, then click <strong>Starter</strong> in Scenes to auto-create beginner scenes.</p>
+                  </div>
+                </div>
+              </div>
+              <div id="mobilePane" class="canvas-pane" style="display:none">
+                <div class="canvas-tag"><span>Mobile · 9:16</span></div>
+                <div id="previewFrame2" class="preview-frame r9x16" style="height:calc(100% - 22px)">
+                  <img id="previewImg2" style="display:none" alt="9:16 Preview" />
+                  <span id="dualPlaceholder" style="color:var(--muted);font-size:12px;padding:12px;text-align:center">Click "+ Setup 9:16 Scene" to create Vertical Live (9:16)</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Mini Feed Strip -->
+          <section class="mini-feed">
+            <div class="dock-head">
+              <span>Mini Feed</span>
+              <span style="font-size:11px;font-weight:400" id="miniCount">0 events</span>
+            </div>
+            <div id="miniList" class="mini-list"><div class="mini-item">Waiting for viewer or AI Crew activity...</div></div>
+          </section>
+
+          <!-- 3-Column Bottom Dock -->
+          <section class="dock-3">
+            <div class="dock-box">
+              <div class="dock-head">
+                <span>Scenes</span>
+                <div class="row" style="gap:4px">
+                  <select id="transitionSelect" title="Scene Transition" style="padding:2px 4px;font-size:11px" onchange="setObsTransition()"></select>
+                  <button class="mini-btn" title="1-Click Beginner Scenes" onclick="createStarterScenes()">Starter</button>
+                  <button class="mini-btn" title="Add Scene" onclick="promptAddScene()">+</button>
+                </div>
+              </div>
+              <div id="scenesBox" class="dock-body"><span style="color:var(--muted)">Connect OBS...</span></div>
+            </div>
+
+            <div class="dock-box">
+              <div class="dock-head">
+                <span>Sources</span>
+                <div class="row" style="gap:4px">
+                  <select id="addSourceKind" style="padding:2px 4px;font-size:11px">
+                    <option value="game">Game</option>
+                    <option value="display">Screen</option>
+                    <option value="webcam">Webcam</option>
+                    <option value="browser">Overlay</option>
+                    <option value="text">Text</option>
+                  </select>
+                  <button class="mini-btn" onclick="addSelectedSource()">+ Add</button>
+                </div>
+              </div>
+              <div id="sourcesBox" class="dock-body"><span style="color:var(--muted)">No active scene</span></div>
+            </div>
+
+            <div class="dock-box">
+              <div class="dock-head"><span>Audio Mixer</span></div>
+              <div id="mixerBox" class="dock-body"><span style="color:var(--muted)">Connect OBS...</span></div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Right Dock: Unified Chat & AI Crew -->
+        <aside class="chat-dock">
+          <div class="dock-head">
+            <span>Unified Chat + AI Crew</span>
+            <div class="row" style="gap:4px">
+              <button id="micQuickBtn" class="mini-btn" onclick="toggleMic()">Start Mic</button>
+              <button id="clearPinBtn" class="mini-btn" style="display:none" onclick="pinMsg(null)">Unpin</button>
+            </div>
+          </div>
+          <div id="micHeardBar" style="padding:4px 10px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--border);background:var(--bar);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+            Mic: Stopped · Auto-Banter: OFF
+          </div>
+          <div id="chatFeed" class="chat-feed"></div>
+          <div class="chat-actions">
+            <div class="row">
+              <button class="btn-teal" style="flex:1" onclick="triggerAi()">Trigger AI Banter</button>
+              <button id="pauseBtn" onclick="togglePause()">Pause AI</button>
+            </div>
+            <form id="simForm" class="row">
+              <select id="simPlatform" style="width:82px">
+                <option value="tiktok">TikTok</option>
+                <option value="twitch">Twitch</option>
+                <option value="youtube">YouTube</option>
+              </select>
+              <input id="simUser" value="Alex" style="width:68px" />
+              <input id="simText" placeholder="Test chat (or 1 / 2)..." style="flex:1;min-width:60px" />
+              <button type="submit">Send</button>
+            </form>
+            <div id="aiStatus" style="font-size:11px;color:var(--muted)"></div>
+          </div>
+        </aside>
+      </div>
+
+      <!-- VIEW 2: OVERLAYS & WIDGETS -->
+      <div id="view-widgets" class="view subview">
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <div class="card">
+            <div class="row" style="justify-content:space-between">
+              <h3>Overlay Designer</h3>
+              <button class="btn-teal" onclick="testAllWidgets()">Test All Widgets</button>
+            </div>
+            <div class="row">
+              <label style="flex:1">Theme
+                <select id="ovTheme" onchange="saveOverlayTheme()">
+                  <option value="glass">Glass (Default)</option>
+                  <option value="neon">Neon Glow</option>
+                  <option value="minimal">Minimal Clean</option>
+                  <option value="broadcast">Broadcast Pro</option>
+                </select>
+              </label>
+              <label style="width:90px">Accent
+                <input id="ovAccent" type="color" value="#31c4a8" style="height:32px;padding:2px" onchange="saveOverlayTheme()" />
+              </label>
+              <label style="flex:1">Font Size
+                <select id="ovFontSize" onchange="saveOverlayTheme()">
+                  <option value="sm">Small</option>
+                  <option value="md" selected>Medium</option>
+                  <option value="lg">Large</option>
+                </select>
+              </label>
+            </div>
+            <label>Background Opacity (<span id="ovOpacityVal">86</span>%)
+              <input id="ovOpacity" type="range" min="20" max="100" value="86" oninput="document.getElementById('ovOpacityVal').textContent=this.value" onchange="saveOverlayTheme()" />
+            </label>
+            <div class="row">
+              <label style="flex:1">Chat Position (16:9)
+                <select id="ovChatPos" onchange="saveOverlayTheme()">
+                  <option value="bottom-left">Bottom-Left</option>
+                  <option value="bottom-right">Bottom-Right</option>
+                  <option value="top-left">Top-Left</option>
+                </select>
+              </label>
+              <label style="flex:1">Overlay Scale (<span id="ovScaleVal">100</span>%)
+                <input id="ovScale" type="range" min="80" max="125" value="100" oninput="document.getElementById('ovScaleVal').textContent=this.value" onchange="saveOverlayTheme()" />
+              </label>
+            </div>
+            <div class="row">
+              <label class="row" style="flex-direction:row;align-items:center"><input id="ovShowChat" type="checkbox" checked onchange="saveOverlayTheme()" /> Show Chat Stack</label>
+              <label class="row" style="flex-direction:row;align-items:center"><input id="ovShowLive" type="checkbox" onchange="saveOverlayTheme()" /> Show ● LIVE Badge</label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Live Goal Bar (TikTok-Style Overlay)</h3>
+            <label class="row" style="flex-direction:row;align-items:center">
+              <input id="goalEnabled" type="checkbox" /> Show Live Goal on OBS Overlay
+            </label>
+            <label>Goal Title <input id="goalTitle" value="Follower Goal" /></label>
+            <div class="row">
+              <label style="flex:1">Current <input id="goalCurrent" type="number" value="0" /></label>
+              <label style="flex:1">Target <input id="goalTarget" type="number" value="100" /></label>
+            </div>
+            <button class="btn-teal" onclick="saveGoal()">Update Live Goal</button>
+          </div>
+
+          <div class="card">
+            <h3>Live Chat Poll (1 vs 2 Lurker Hook)</h3>
+            <label class="row" style="flex-direction:row;align-items:center">
+              <input id="pollEnabled" type="checkbox" /> Show Live Poll on OBS Overlay (auto-counts 1 &amp; 2)
+            </label>
+            <label>Question <input id="pollQ" value="Do we clutch this round?" /></label>
+            <div class="row">
+              <label style="flex:1">Option 1 <input id="pollOpt1" value="Yes (Type 1)" /></label>
+              <label style="flex:1">Option 2 <input id="pollOpt2" value="No (Type 2)" /></label>
+            </div>
+            <div class="row">
+              <button class="btn-teal" onclick="savePoll(false)">Update Poll</button>
+              <button onclick="savePoll(true)">Reset Votes</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="min-height:460px">
+          <div class="row" style="justify-content:space-between">
+            <h3>Live Overlay Preview</h3>
+            <div class="seg">
+              <button class="active" id="ovPrev16" onclick="setOvPreview('16x9')">16:9 PC</button>
+              <button id="ovPrev9" onclick="setOvPreview('9x16')">9:16 Mobile</button>
+            </div>
+          </div>
+          <div style="flex:1;background:radial-gradient(circle at 30% 30%, #1b2838, #070a0f);border-radius:10px;border:1px solid var(--border);overflow:hidden;display:grid;place-items:center;min-height:380px">
+            <iframe id="overlayPreviewFrame" src="/overlay?layout=16x9" style="width:100%;height:100%;min-height:380px;border:none;background:transparent"></iframe>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 3: AI CREW -->
+      <div id="view-ai" class="view subview">
+        <div class="card">
+          <h3>AI Crew Director (0 GB VRAM Default)</h3>
+          <label class="row" style="flex-direction:row;align-items:center">
+            <input id="chimeToggle" type="checkbox" checked /> Play soft headphone chime when AI asks a question
+          </label>
+          <label class="row" style="flex-direction:row;align-items:center">
+            <input id="ttsToggle" type="checkbox" /> Speak AI Crew Aloud (Zero-VRAM Browser TTS)
+          </label>
+          <label class="row" style="flex-direction:row;align-items:center">
+            <input id="aiAutoBanter" type="checkbox" /> Auto Silence-Gated Banter (Human-First Rule)
+          </label>
+          <label>Quiet threshold before AI chimes in (seconds) <input id="aiQuietSec" type="number" min="10" max="300" value="35" /></label>
+          <label>Provider
+            <select id="aiProvider">
+              <option value="demo">Demo (Offline, 0 GPU)</option>
+              <option value="ollama">Ollama (Local)</option>
+              <option value="openai-compat">OpenAI-Compatible API (Groq / OpenRouter / Gemini)</option>
+            </select>
+          </label>
+          <label>Endpoint URL <input id="aiEndpoint" placeholder="http://127.0.0.1:11434" /></label>
+          <label>Model <input id="aiModel" placeholder="llama3.2:3b" /></label>
+          <label>API Key (stored locally only) <input id="aiKey" type="password" placeholder="Optional for Demo/Ollama" /></label>
+          <label>Cooldown (seconds) <input id="aiCooldown" type="number" min="5" max="300" value="20" /></label>
+          <button class="btn-teal" onclick="saveAiConfig()">Save AI Settings</button>
+        </div>
+        <div class="card">
+          <h3>CPU-Only Mic Listener (faster-whisper, 0 GB VRAM)</h3>
+          <p style="color:var(--muted);margin:0">Listens to your mic on CPU so Nova &amp; Rift hear what you say while gaming.</p>
+          <label>Whisper Model (CPU)
+            <select id="micModel">
+              <option value="base.en">base.en (Balanced, English)</option>
+              <option value="tiny.en">tiny.en (Fastest, Lowest CPU)</option>
+            </select>
+          </label>
+          <div class="row">
+            <button id="micTabBtn" class="btn-teal" onclick="toggleMic()">🎤 Start Mic Listener</button>
+            <span id="micStatusText" style="color:var(--muted);font-size:12px">Status: stopped</span>
+          </div>
+          <div id="micLastHeard" class="msg" style="font-size:12px;color:var(--muted)">Last heard: —</div>
+          <h3 style="margin-top:6px">Active Personalities</h3>
+          <div class="msg ai"><strong>Nova [AI]:</strong> Curious Co-Host — asks follow-ups about your game and welcomes real viewers by name.</div>
+          <div class="msg ai" style="border-left-color:var(--amber)"><strong>Rift [AI]:</strong> Playful Skeptic — light banter and low-effort <code>1</code> vs <code>2</code> polls.</div>
+        </div>
+      </div>
+
+      <!-- VIEW 4: MULTISTREAM -->
+      <div id="view-multi" class="view subview">
+        <div class="card">
+          <div class="row" style="justify-content:space-between">
+            <h3>Multistream Destinations ($0, 0 GB VRAM)</h3>
+            <span id="multiStatusPill" style="font-size:11px;color:var(--teal);font-weight:700">Idle</span>
+          </div>
+          <div class="row">
+            <select id="destPlatform" onchange="fillDestServer()" style="width:120px">
+              <option value="twitch">Twitch</option>
+              <option value="youtube">YouTube</option>
+              <option value="kick">Kick</option>
+              <option value="facebook">Facebook</option>
+              <option value="tiktok">TikTok (Key)</option>
+              <option value="custom">Custom RTMP</option>
+            </select>
+            <input id="destName" placeholder="Label (e.g. Twitch)" style="width:120px" />
+          </div>
+          <label>RTMP Server <input id="destServer" value="rtmp://live.twitch.tv/app" /></label>
+          <div class="row">
+            <input id="destKey" type="password" placeholder="Paste Stream Key" style="flex:1" />
+            <button class="btn-teal" onclick="addDestination()">+ Add Target</button>
+          </div>
+          <div id="destList" style="display:flex;flex-direction:column;gap:6px"></div>
+          <div class="row" style="justify-content:space-between;margin-top:4px">
+            <span id="bwEstimate" style="font-size:11px;color:var(--muted)">0 enabled (~0 Mbps upload)</span>
+            <div class="row">
+              <button class="btn-teal" onclick="startMultistream()">Go Live to All Enabled</button>
+              <button onclick="stopMultistream()">Stop Multistream</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>OBS Browser Source Overlays &amp; Chat Bridge</h3>
+          <p style="color:var(--muted);margin:0">Paste into OBS → Sources → Browser (includes Chat, AI Crew, Pinned Card, Goal &amp; Poll):</p>
+          <div class="row">
+            <button onclick="copyUrl('/overlay?layout=16x9')">Copy 16:9 Overlay URL</button>
+            <button onclick="copyUrl('/overlay?layout=9x16')">Copy 9:16 Overlay URL</button>
+          </div>
+          <h3 style="margin-top:6px">Social Stream Ninja Live WebSocket Bridge</h3>
+          <div class="row">
+            <input id="ssnWsUrl" placeholder="ws://127.0.0.1:8080" style="flex:1" />
+            <button class="btn-teal" onclick="connectSsn()">Connect SSN</button>
+            <button onclick="disconnectSsn()">Disconnect</button>
+          </div>
+          <div id="ssnStatusText" style="font-size:12px;color:var(--muted)">SSN: Disconnected</div>
+          <button onclick="copyUrl('/api/chat')">Copy Webhook URL (/api/chat)</button>
+          <div id="obsPluginsInfo" style="font-size:11px;color:var(--muted);margin-top:4px">OBS Plugins: checking...</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Status Bar -->
+    <footer class="footer">
+      <div class="row" style="gap:16px">
+        <span class="row" style="gap:6px"><span id="obsDot" class="dot"></span><strong id="obsStatusText">OBS Disconnected</strong></span>
+        <span class="stat">FPS: <strong id="statFps">0</strong></span>
+        <span class="stat">CPU: <strong id="statCpu">0%</strong></span>
+        <span class="stat">Skipped: <strong id="statSkip">0</strong></span>
+      </div>
+      <div class="row">
+        <button onclick="testAllWidgets()">Test Widgets</button>
+        <button id="btnVcam" onclick="obsAction('toggleVirtualCam')">Virtual Cam (TikTok)</button>
+        <button id="btnRecord" onclick="obsAction('toggleRecord')">REC</button>
+        <button id="btnStream" class="btn-teal go-live" onclick="handleGoLive()">Go Live</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Settings Modal (Streamlabs / OBS style) -->
+  <div id="settingsModal" class="modal-bg">
+    <div class="modal">
+      <div class="modal-head">
+        <span>LiveGoblin Settings</span>
+        <button class="mini-btn" onclick="closeSettings()">Close</button>
+      </div>
+      <div class="modal-nav">
+        <button class="active" onclick="switchSetPane('general', this)">General &amp; Health</button>
+        <button onclick="switchSetPane('stream', this)">Stream (RTMP)</button>
+        <button onclick="switchSetPane('video', this)">Video &amp; Scaling</button>
+        <button onclick="switchSetPane('audio', this)">Audio &amp; Mic</button>
+      </div>
+      <div class="modal-body">
+        <div id="pane-general" class="set-pane active">
+          <h3 style="margin:0">OBS Backend &amp; Safety</h3>
+          <label>OBS WebSocket URL <input id="obsUrl" value="ws://127.0.0.1:4455" /></label>
+          <label>OBS WebSocket Password <input id="obsPass" type="password" placeholder="Leave blank if disabled" /></label>
+          <div class="row">
+            <button onclick="launchObs()">Launch OBS Minimized</button>
+            <button class="btn-teal" onclick="connectObs()">Connect OBS</button>
+          </div>
+          <label class="row" style="flex-direction:row;align-items:center">
+            <input id="prefConfirmLive" type="checkbox" checked /> Show confirmation dialog before going live
+          </label>
+          <label class="row" style="flex-direction:row;align-items:center">
+            <input id="prefAutoRecord" type="checkbox" /> Automatically record when streaming starts
+          </label>
+          <button onclick="savePrefs()">Save General Preferences</button>
+          <h3 style="margin:8px 0 0">Backend Health Diagnostics</h3>
+          <div id="healthBox" class="msg" style="font-size:12px;color:var(--muted)">Loading health...</div>
+        </div>
+
+        <div id="pane-stream" class="set-pane">
+          <h3 style="margin:0">Primary Stream Destination (Saved into OBS)</h3>
+          <div class="row">
+            <button class="mini-btn" onclick="setRtmpPreset('rtmp://live.twitch.tv/app')">Twitch</button>
+            <button class="mini-btn" onclick="setRtmpPreset('rtmp://a.rtmp.youtube.com/live2')">YouTube</button>
+            <button class="mini-btn" onclick="setRtmpPreset('rtmps://fa723fc1b171.global-contribute.live-video.net/app')">Kick</button>
+            <button class="mini-btn" onclick="setRtmpPreset('rtmps://live-api-s.facebook.com:443/rtmp/')">Facebook Live</button>
+          </div>
+          <label>RTMP Server URL <input id="rtmpServer" placeholder="rtmp://live.twitch.tv/app or rtmp://a.rtmp.youtube.com/live2" /></label>
+          <label>Stream Key <input id="rtmpKey" type="password" placeholder="Paste stream key" /></label>
+          <button class="btn-teal" onclick="saveStreamSettings()">Save Stream Key to OBS</button>
+        </div>
+
+        <div id="pane-video" class="set-pane">
+          <h3 style="margin:0">Video Resolution &amp; Monitor Scaling (OBS)</h3>
+          <div id="displayDetectedInfo" style="font-size:12px;color:var(--teal)">Detecting monitor...</div>
+          <p id="currentVideoInfo" style="color:var(--muted);margin:0">Connect OBS to view current canvas &amp; output scaling.</p>
+          <div class="row">
+            <label style="flex:1">Base (Canvas / Monitor)
+              <select id="vidBase">
+                <option value="3840x2160">3840x2160 (4K)</option>
+                <option value="2560x1440">2560x1440 (1440p)</option>
+                <option value="1920x1080" selected>1920x1080 (1080p)</option>
+                <option value="1280x720">1280x720 (720p)</option>
+                <option value="1080x1920">1080x1920 (Vertical 9:16)</option>
+              </select>
+            </label>
+            <label style="flex:1">Output (Scaled Stream)
+              <select id="vidOutput">
+                <option value="3840x2160">3840x2160 (4K)</option>
+                <option value="2560x1440">2560x1440 (1440p)</option>
+                <option value="1920x1080" selected>1920x1080 (1080p)</option>
+                <option value="1280x720">1280x720 (720p)</option>
+                <option value="1080x1920">1080x1920 (Vertical 9:16)</option>
+              </select>
+            </label>
+            <label style="width:90px">FPS
+              <select id="vidFps">
+                <option value="30">30 FPS</option>
+                <option value="60" selected>60 FPS</option>
+                <option value="120">120 FPS</option>
+              </select>
+            </label>
+          </div>
+          <button class="btn-teal" onclick="applyCustomScaling()">Apply Custom Scaling to OBS</button>
+          <div style="font-size:11px;color:var(--muted);margin-top:4px">1-Click Beginner Presets:</div>
+          <div class="row">
+            <button onclick="applyVideoPreset('4k60')">4K 60 FPS</button>
+            <button onclick="applyVideoPreset('1440p60')">1440p 60 FPS</button>
+            <button onclick="applyVideoPreset('1080p60')">1080p 60 FPS (Best)</button>
+            <button onclick="applyVideoPreset('1080p30')">1080p 30 FPS</button>
+            <button onclick="applyVideoPreset('720p60')">720p 60 FPS</button>
+            <button onclick="applyVideoPreset('vertical1080p60')">1080x1920 Vertical</button>
+          </div>
+        </div>
+
+        <div id="pane-audio" class="set-pane">
+          <h3 style="margin:0">CPU Mic Listener Device (0 GB VRAM)</h3>
+          <label>Select Microphone
+            <select id="micDeviceSelect"><option value="">System Default Mic</option></select>
+          </label>
+          <div class="row">
+            <button onclick="loadMicDevices()">Refresh Mics</button>
+            <button class="btn-teal" onclick="toggleMic()">Start / Stop Mic</button>
+          </div>
+        </div>
+        <div id="settingsMsg" style="font-size:12px;color:var(--teal)"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const chatFeed = document.getElementById('chatFeed');
+    const miniList = document.getElementById('miniList');
+    let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, previewOn = true, previewTimer = null, volDebounce = null;
+    let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, verticalScene = 'Vertical Live (9:16)', mobileLayout = 'compact';
+    const msgStore = new Map();
+
+    function switchView(name, btn) {
+      document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      document.getElementById(`view-${name}`).classList.add('active');
+      btn.classList.add('active');
+    }
+
+    function openSettings() {
+      document.getElementById('settingsModal').classList.add('open');
+      loadHealthAndDisplay();
+      loadMicDevices();
+      if (obsConnected) loadObsSettings();
+    }
+    function closeSettings() { document.getElementById('settingsModal').classList.remove('open'); }
+    function switchSetPane(name, btn) {
+      document.querySelectorAll('.set-pane').forEach((p) => p.classList.remove('active'));
+      document.querySelectorAll('.modal-nav button').forEach((b) => b.classList.remove('active'));
+      document.getElementById(`pane-${name}`).classList.add('active');
+      btn.classList.add('active');
+    }
+
+    function applyDualUi() {
+      document.getElementById('dualSwitch').classList.toggle('on', dualOutput);
+      document.getElementById('gameSwitch').classList.toggle('on', gameMode);
+      document.getElementById('mobilePane').style.display = dualOutput ? 'flex' : 'none';
+      document.getElementById('dualControls').style.display = dualOutput ? 'flex' : 'none';
+      document.getElementById('stageLabel').textContent = dualOutput ? 'Dual Output (PC 16:9 + Mobile 9:16)' : 'PC 16:9';
+    }
+
+    async function toggleGameMode() {
+      const res = await post('/api/hub/preferences', { gameMode: !gameMode });
+      renderPrefs(res);
+      if (obsConnected) {
+        if (previewTimer) clearInterval(previewTimer);
+        previewTimer = setInterval(pollPreview, gameMode ? 5000 : 1500);
+      }
+    }
+
+    async function toggleDualOutput() {
+      const res = await post('/api/hub/preferences', { dualOutput: !dualOutput });
+      renderPrefs(res);
+    }
+
+    async function toggleStudioMode() {
+      if (!obsConnected) return alert('Connect OBS first.');
+      renderObs(await post('/api/obs/studio-mode', { enabled: !studioMode }));
+    }
+
+    async function setupDualScene() {
+      if (!obsConnected) return alert('Connect OBS first.');
+      const res = await post('/api/obs/dual/setup');
+      if (res.preferences) renderPrefs(res.preferences);
+      if (res.obs) renderObs(res.obs);
+      pollPreview();
+    }
+
+    async function saveDualPrefs() {
+      const res = await post('/api/hub/preferences', {
+        verticalScene: document.getElementById('verticalSceneSelect').value,
+        mobileLayout: document.getElementById('mobileLayoutSelect').value
+      });
+      renderPrefs(res);
+      pollPreview();
+    }
+
+    async function pollPreview() {
+      if (!obsConnected || !previewOn || document.hidden) return;
+      try {
+        const data1 = await (await fetch('/api/obs/preview')).json();
+        const img1 = document.getElementById('previewImg1');
+        const ph = document.getElementById('previewPlaceholder');
+        if (data1.imageData) { img1.src = data1.imageData; img1.style.display = 'block'; ph.style.display = 'none'; }
+        if (dualOutput) {
+          const vScene = verticalScene || '';
+          const data2 = await (await fetch(`/api/obs/preview?scene=${encodeURIComponent(vScene)}`)).json();
+          const img2 = document.getElementById('previewImg2');
+          const dph = document.getElementById('dualPlaceholder');
+          if (data2.imageData) { img2.src = data2.imageData; img2.style.display = 'block'; dph.style.display = 'none'; }
+          else { img2.style.display = 'none'; dph.style.display = 'block'; }
+        }
+      } catch {}
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    }
+
+    function playChime() {
+      if (!document.getElementById('chimeToggle').checked) return;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator(), gain = ctx.createGain();
+        osc.type = 'sine'; osc.frequency.setValueAtTime(660, ctx.currentTime);
+        gain.gain.setValueAtTime(0.05, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(); osc.stop(ctx.currentTime + 0.18);
+      } catch {}
+    }
+
+    function speakAi(m) {
+      if (!document.getElementById('ttsToggle')?.checked || !('speechSynthesis' in window)) return;
+      try {
+        const u = new SpeechSynthesisUtterance(m.text);
+        const voices = window.speechSynthesis.getVoices();
+        if (voices.length > 1) u.voice = m.persona?.id === 'rift' ? voices[1] : voices[0];
+        u.rate = 1.05;
+        window.speechSynthesis.speak(u);
+      } catch {}
+    }
+
+    function appendMessage(m) {
+      msgStore.set(m.id, m);
+      const div = document.createElement('div');
+      div.className = 'msg' + (m.isAI ? ' ai' : '');
+      if (m.persona?.color) div.style.borderLeftColor = m.persona.color;
+      const bClass = m.isAI ? 'b-ai' : `b-${m.platform}`;
+      const label = m.isAI ? 'AI' : m.platform;
+      div.innerHTML = `
+        <div class="msg-top">
+          <span><span class="badge ${bClass}">${escapeHtml(label)}</span><strong>${escapeHtml(m.user)}</strong></span>
+          <button class="mini-btn" onclick="pinMsg('${m.id}')">Pin</button>
+        </div>
+        <div>${escapeHtml(m.text)}</div>
+      `;
+      chatFeed.appendChild(div);
+      chatFeed.scrollTop = chatFeed.scrollHeight;
+
+      if (miniList.firstElementChild?.textContent.startsWith('Waiting for')) miniList.innerHTML = '';
+      const mini = document.createElement('div');
+      mini.className = 'mini-item';
+      mini.innerHTML = `<span class="badge ${bClass}">${escapeHtml(label)}</span><strong>${escapeHtml(m.user)}:</strong> ${escapeHtml(m.text)}`;
+      miniList.prepend(mini);
+      while (miniList.children.length > 8) miniList.removeChild(miniList.lastChild);
+      document.getElementById('miniCount').textContent = `${msgStore.size} events`;
+
+      if (m.isAI) { playChime(); speakAi(m); }
+    }
+
+    function renderObs(obs) {
+      obsConnected = Boolean(obs.connected);
+      obsStreaming = Boolean(obs.streaming);
+      studioMode = Boolean(obs.studioMode);
+      document.getElementById('studioSwitch').classList.toggle('on', studioMode);
+      document.getElementById('studioTransBtn').style.display = studioMode ? 'inline-block' : 'none';
+      const vsSel = document.getElementById('verticalSceneSelect');
+      if (vsSel && obs.scenes?.length) {
+        vsSel.innerHTML = '';
+        obs.scenes.forEach((s) => {
+          const opt = document.createElement('option');
+          opt.value = s; opt.textContent = `9:16: ${s}`;
+          if (s === verticalScene) opt.selected = true;
+          vsSel.appendChild(opt);
+        });
+      }
+      document.getElementById('obsDot').className = 'dot' + (obs.connected ? ' ok' : '');
+      document.getElementById('obsStatusText').textContent = obs.connected ? 'OBS Connected' : 'OBS Disconnected';
+      document.getElementById('statFps').textContent = obs.fps || 0;
+      document.getElementById('statCpu').textContent = `${obs.cpuUsage || 0}%`;
+      document.getElementById('statSkip').textContent = obs.skippedFrames || 0;
+
+      const btnStream = document.getElementById('btnStream');
+      btnStream.textContent = obs.streaming ? 'End Stream' : 'Go Live';
+      btnStream.className = (obs.streaming ? 'btn-red' : 'btn-teal') + ' go-live';
+      document.getElementById('btnRecord').textContent = obs.recording ? 'Stop REC' : 'REC';
+      document.getElementById('btnRecord').className = obs.recording ? 'btn-red' : '';
+      document.getElementById('btnVcam').textContent = obs.virtualCam ? 'Stop Virtual Cam' : 'Virtual Cam (TikTok)';
+
+      if (obs.connected && !previewTimer) {
+        pollPreview();
+        previewTimer = setInterval(pollPreview, gameMode ? 5000 : 1500);
+      } else if (!obs.connected && previewTimer) {
+        clearInterval(previewTimer); previewTimer = null;
+        document.getElementById('previewImg1').style.display = 'none';
+        document.getElementById('previewPlaceholder').style.display = 'block';
+      }
+
+      const tSel = document.getElementById('transitionSelect');
+      if (tSel && obs.transitions?.length) {
+        tSel.innerHTML = '';
+        obs.transitions.forEach((t) => {
+          const opt = document.createElement('option');
+          opt.value = t; opt.textContent = t;
+          if (t === obs.currentTransition) opt.selected = true;
+          tSel.appendChild(opt);
+        });
+      }
+
+      const scenesBox = document.getElementById('scenesBox');
+      scenesBox.innerHTML = obs.scenes?.length ? '' : '<span style="color:var(--muted)">Connect OBS...</span>';
+      (obs.scenes || []).forEach((s) => {
+        const row = document.createElement('div');
+        row.className = 'item-row' + (s === obs.currentScene ? ' active' : '');
+        row.textContent = s;
+        row.onclick = () => post('/api/obs/scene', { sceneName: s });
+        scenesBox.appendChild(row);
+      });
+
+      const sourcesBox = document.getElementById('sourcesBox');
+      sourcesBox.innerHTML = obs.sources?.length ? '' : '<span style="color:var(--muted)">No sources</span>';
+      (obs.sources || []).forEach((src) => {
+        const row = document.createElement('div');
+        row.className = 'item-row';
+        row.innerHTML = `
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(src.sourceName)}</span>
+          <div class="row" style="gap:4px;flex-shrink:0">
+            <button class="mini-btn" title="Lock/Unlock">${src.locked ? '🔒' : '🔓'}</button>
+            <button class="mini-btn" title="Show/Hide">${src.enabled ? '👁' : '🚫'}</button>
+          </div>
+        `;
+        const btns = row.querySelectorAll('button');
+        btns[0].onclick = (e) => { e.stopPropagation(); post('/api/obs/source-lock', { sceneName: obs.currentScene, sceneItemId: src.sceneItemId, locked: !src.locked }); };
+        btns[1].onclick = (e) => { e.stopPropagation(); post('/api/obs/source-toggle', { sceneName: obs.currentScene, sceneItemId: src.sceneItemId, enabled: !src.enabled }); };
+        sourcesBox.appendChild(row);
+      });
+
+      const mixerBox = document.getElementById('mixerBox');
+      mixerBox.innerHTML = obs.audioInputs?.length ? '' : '<span style="color:var(--muted)">No audio inputs</span>';
+      (obs.audioInputs || []).forEach((a) => {
+        const row = document.createElement('div');
+        row.className = 'mixer-row';
+        const pct = Math.round(a.volumeMul * 100);
+        row.innerHTML = `
+          <div class="mixer-top">
+            <span>${escapeHtml(a.name)} <span style="color:var(--muted)">(${a.volumeDb} dB)</span></span>
+            <button class="mini-btn">${a.muted ? '🔇 Muted' : `🔊 ${pct}%`}</button>
+          </div>
+          <input type="range" min="0" max="100" value="${pct}" />
+        `;
+        row.querySelector('button').onclick = () => post('/api/obs/audio/mute', { inputName: a.name });
+        row.querySelector('input').oninput = (e) => {
+          clearTimeout(volDebounce);
+          const val = Number(e.target.value) / 100;
+          volDebounce = setTimeout(() => post('/api/obs/audio/volume', { inputName: a.name, volumeMul: val }), 120);
+        };
+        mixerBox.appendChild(row);
+      });
+    }
+
+    function renderAi(ai) {
+      aiPaused = Boolean(ai.paused);
+      aiAutoBanter = Boolean(ai.autoBanter);
+      document.getElementById('pauseBtn').textContent = aiPaused ? 'Resume AI' : 'Pause AI';
+      document.getElementById('aiProvider').value = ai.provider;
+      document.getElementById('aiEndpoint').value = ai.endpoint || '';
+      document.getElementById('aiModel').value = ai.model || '';
+      document.getElementById('aiKey').value = ai.apiKeyMasked || '';
+      document.getElementById('aiCooldown').value = ai.cooldownSec || 20;
+      document.getElementById('aiAutoBanter').checked = aiAutoBanter;
+      document.getElementById('aiQuietSec').value = ai.quietSec || 35;
+      updateMicHeardBar();
+    }
+
+    let lastMicState = { running: false, status: 'stopped', lastTranscript: '' };
+    function updateMicHeardBar() {
+      const bar = document.getElementById('micHeardBar');
+      const micLabel = lastMicState.running ? `${lastMicState.status}${lastMicState.lastTranscript ? `: "${lastMicState.lastTranscript}"` : ''}` : 'Stopped';
+      bar.textContent = `Mic: ${micLabel} · Auto-Banter: ${aiAutoBanter ? 'ON' : 'OFF'}`;
+    }
+
+    function renderMic(mic) {
+      lastMicState = mic || lastMicState;
+      micRunning = Boolean(lastMicState.running);
+      document.getElementById('micQuickBtn').textContent = micRunning ? 'Stop Mic' : 'Start Mic';
+      document.getElementById('micTabBtn').textContent = micRunning ? 'Stop Mic Listener' : 'Start Mic Listener';
+      document.getElementById('micStatusText').textContent = `Status: ${lastMicState.status}${lastMicState.lastError ? ` (${lastMicState.lastError})` : ''}`;
+      document.getElementById('micLastHeard').textContent = `Last heard: ${lastMicState.lastTranscript || '—'}`;
+      updateMicHeardBar();
+    }
+
+    const RTMP_SERVERS = {
+      twitch: 'rtmp://live.twitch.tv/app',
+      youtube: 'rtmp://a.rtmp.youtube.com/live2',
+      kick: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app',
+      facebook: 'rtmps://live-api-s.facebook.com:443/rtmp/',
+      tiktok: 'rtmp://push.tiktok.com/live/',
+      custom: ''
+    };
+    function fillDestServer() {
+      const p = document.getElementById('destPlatform').value;
+      document.getElementById('destServer').value = RTMP_SERVERS[p] || '';
+      if (!document.getElementById('destName').value) document.getElementById('destName').value = p.toUpperCase();
+    }
+    function renderDestinations(list) {
+      const box = document.getElementById('destList');
+      if (!box) return;
+      box.innerHTML = (list || []).length ? '' : '<div style="color:var(--muted);font-size:12px">No destinations added yet.</div>';
+      let enabledCount = 0;
+      (list || []).forEach((d) => {
+        if (d.enabled) enabledCount += 1;
+        const row = document.createElement('div');
+        row.className = 'item-row';
+        row.innerHTML = `
+          <span><span class="badge b-${d.platform}">${escapeHtml(d.platform)}</span><strong>${escapeHtml(d.name)}</strong> <span style="color:var(--muted);font-size:11px">${escapeHtml(d.keyMasked)}</span></span>
+          <div class="row" style="gap:4px">
+            <button class="mini-btn">${d.enabled ? 'ON' : 'OFF'}</button>
+            <button class="mini-btn" style="color:var(--red)">Del</button>
+          </div>
+        `;
+        const btns = row.querySelectorAll('button');
+        btns[0].onclick = async () => renderDestinations((await post('/api/multistream/destinations/toggle', { id: d.id })).destinations);
+        btns[1].onclick = async () => renderDestinations((await post('/api/multistream/destinations/delete', { id: d.id })).destinations);
+        box.appendChild(row);
+      });
+      document.getElementById('bwEstimate').textContent = `${enabledCount} enabled (~${enabledCount * 6} Mbps est. upload @ 6 Mbps each)`;
+    }
+    function renderMultistream(ms) {
+      if (!ms) return;
+      const el = document.getElementById('multiStatusPill');
+      if (el) el.textContent = ms.active ? `LIVE (${ms.mode}, ${ms.targetsCount} targets)` : `Idle${ms.lastError ? ` · ${ms.lastError}` : ''}`;
+    }
+    async function addDestination() {
+      const res = await post('/api/multistream/destinations', {
+        platform: document.getElementById('destPlatform').value,
+        name: document.getElementById('destName').value || document.getElementById('destPlatform').value.toUpperCase(),
+        server: document.getElementById('destServer').value,
+        key: document.getElementById('destKey').value
+      });
+      if (res.error) return alert(res.error);
+      document.getElementById('destKey').value = '';
+      renderDestinations(res.destinations);
+    }
+    async function startMultistream() {
+      const res = await post('/api/multistream/start');
+      if (res.error) return alert(res.error);
+      renderMultistream(res);
+    }
+    async function stopMultistream() { renderMultistream(await post('/api/multistream/stop')); }
+    async function loadObsPlugins() {
+      try {
+        const p = await (await fetch('/api/obs/plugins')).json();
+        document.getElementById('obsPluginsInfo').textContent =
+          `OBS Plugins: obs-multi-rtmp (${p.obsMultiRtmp ? 'Installed' : 'Not installed'}) · Aitum Multistream (${p.aitumMultistream ? 'Installed' : 'Not installed'}) · Aitum Vertical (${p.aitumVertical ? 'Installed' : 'Not installed'})`;
+      } catch {}
+    }
+    loadObsPlugins();
+
+    function renderSsn(ssn) {
+      if (!ssn) return;
+      if (ssn.url) document.getElementById('ssnWsUrl').value = ssn.url;
+      document.getElementById('ssnStatusText').textContent = ssn.connected ? `SSN: Connected (${ssn.url})` : `SSN: Disconnected${ssn.lastError ? ` — ${ssn.lastError}` : ''}`;
+    }
+
+    function renderPrefs(p) {
+      confirmGoLive = p.confirmGoLive !== false;
+      dualOutput = Boolean(p.dualOutput);
+      gameMode = Boolean(p.gameMode);
+      if (p.verticalScene) verticalScene = p.verticalScene;
+      if (p.mobileLayout) mobileLayout = p.mobileLayout;
+      document.getElementById('prefConfirmLive').checked = confirmGoLive;
+      document.getElementById('prefAutoRecord').checked = Boolean(p.autoRecordOnLive);
+      document.getElementById('mobileLayoutSelect').value = mobileLayout;
+      applyDualUi();
+    }
+
+    function renderObsStats(s) {
+      if (!s) return;
+      obsStreaming = Boolean(s.streaming);
+      document.getElementById('statFps').textContent = s.fps || 0;
+      document.getElementById('statCpu').textContent = `${s.cpuUsage || 0}%`;
+      document.getElementById('statSkip').textContent = s.skippedFrames || 0;
+      const btnStream = document.getElementById('btnStream');
+      btnStream.textContent = s.streaming ? 'End Stream' : 'Go Live';
+      btnStream.className = (s.streaming ? 'btn-red' : 'btn-teal') + ' go-live';
+      document.getElementById('btnRecord').textContent = s.recording ? 'Stop REC' : 'REC';
+      document.getElementById('btnRecord').className = s.recording ? 'btn-red' : '';
+    }
+
+    async function post(url, body) {
+      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+      return r.json();
+    }
+
+    function launchObs() { post('/api/obs/launch'); }
+    function connectObs() { post('/api/obs/connect', { url: document.getElementById('obsUrl').value, password: document.getElementById('obsPass').value }); }
+    function obsAction(action) { post('/api/obs/action', { action }); }
+    function handleGoLive() {
+      if (!obsConnected) return alert('Connect OBS first (Launch OBS Backend → Connect OBS).');
+      if (confirmGoLive && !obsStreaming && !confirm('Start streaming live to your configured OBS destinations?')) return;
+      obsAction('toggleStream');
+    }
+    function promptAddScene() {
+      const name = prompt('New scene name:', 'Just Chatting');
+      if (name) post('/api/obs/scene/create', { sceneName: name });
+    }
+    function createStarterScenes() { post('/api/obs/scene/starter'); }
+    function addSelectedSource() {
+      const kind = document.getElementById('addSourceKind').value;
+      const names = { game: 'Game Capture', display: 'Display Capture', webcam: 'Webcam', browser: 'LiveGoblin Overlay', text: 'Label' };
+      post('/api/obs/source/add', { kind, sourceName: names[kind] || kind });
+    }
+    async function loadHealthAndDisplay() {
+      try {
+        const [h, d] = await Promise.all([
+          (await fetch('/api/health')).json(),
+          (await fetch('/api/system/display')).json()
+        ]);
+        document.getElementById('healthBox').textContent =
+          `Backend OK · RAM: ${h.memoryMb} MB · OBS: ${h.obsConnected ? 'Connected' : 'Disconnected'} · Mic: ${h.micStatus} · SSN: ${h.ssnConnected ? 'Connected' : 'Disconnected'} · AI: ${h.aiProvider}`;
+        document.getElementById('displayDetectedInfo').textContent = `Detected Primary Monitor: ${d.width}x${d.height}`;
+        const baseOpt = `${d.width}x${d.height}`;
+        const sel = document.getElementById('vidBase');
+        if ([...sel.options].some((o) => o.value === baseOpt)) sel.value = baseOpt;
+      } catch {}
+    }
+
+    async function loadMicDevices() {
+      try {
+        const res = await (await fetch('/api/mic/devices')).json();
+        const sel = document.getElementById('micDeviceSelect');
+        sel.innerHTML = '<option value="">System Default Mic</option>';
+        (res.devices || []).forEach((dev) => {
+          const opt = document.createElement('option');
+          opt.value = dev.id; opt.textContent = dev.name;
+          sel.appendChild(opt);
+        });
+      } catch {}
+    }
+
+    function setRtmpPreset(url) { document.getElementById('rtmpServer').value = url; }
+    function setObsTransition() {
+      const t = document.getElementById('transitionSelect').value;
+      if (t) post('/api/obs/transition', { transitionName: t, durationMs: 300 });
+    }
+    function setOvPreview(layout) {
+      document.getElementById('ovPrev16').classList.toggle('active', layout === '16x9');
+      document.getElementById('ovPrev9').classList.toggle('active', layout === '9x16');
+      document.getElementById('overlayPreviewFrame').src = `/overlay?layout=${layout}`;
+    }
+    function renderOverlayTheme(t) {
+      if (!t) return;
+      document.getElementById('ovTheme').value = t.theme || 'glass';
+      document.getElementById('ovAccent').value = t.accent || '#31c4a8';
+      document.getElementById('ovFontSize').value = t.fontSize || 'md';
+      document.getElementById('ovOpacity').value = t.opacity ?? 86;
+      document.getElementById('ovOpacityVal').textContent = t.opacity ?? 86;
+      document.getElementById('ovShowChat').checked = t.showChat !== false;
+      document.getElementById('ovShowLive').checked = Boolean(t.showLiveBadge);
+      document.getElementById('ovChatPos').value = t.chatPos || 'bottom-left';
+      document.getElementById('ovScale').value = t.scale ?? 100;
+      document.getElementById('ovScaleVal').textContent = t.scale ?? 100;
+    }
+    async function saveOverlayTheme() {
+      renderOverlayTheme(await post('/api/overlay/theme', {
+        theme: document.getElementById('ovTheme').value,
+        accent: document.getElementById('ovAccent').value,
+        fontSize: document.getElementById('ovFontSize').value,
+        opacity: Number(document.getElementById('ovOpacity').value),
+        showChat: document.getElementById('ovShowChat').checked,
+        showLiveBadge: document.getElementById('ovShowLive').checked,
+        chatPos: document.getElementById('ovChatPos').value,
+        scale: Number(document.getElementById('ovScale').value)
+      }));
+    }
+    async function testAllWidgets() {
+      await post('/api/overlay/test-widgets');
+      document.getElementById('aiStatus').textContent = 'Test Widgets fired to overlay!';
+    }
+    async function applyCustomScaling() {
+      const [bw, bh] = document.getElementById('vidBase').value.split('x').map(Number);
+      const [ow, oh] = document.getElementById('vidOutput').value.split('x').map(Number);
+      const fps = Number(document.getElementById('vidFps').value);
+      const res = await post('/api/obs/settings/video', { baseWidth: bw, baseHeight: bh, outputWidth: ow, outputHeight: oh, fps });
+      document.getElementById('settingsMsg').textContent = res.error || `Applied ${bw}x${bh} → ${ow}x${oh} @ ${fps} FPS (Rec. Bitrate: ${res.recommendedBitrateKbps} kbps)`;
+      if (!res.error) loadObsSettings();
+    }
+
+    async function loadObsSettings() {
+      const s = await (await fetch('/api/obs/settings')).json();
+      if (s.connected) {
+        document.getElementById('currentVideoInfo').textContent = `OBS Active: Canvas ${s.video.baseWidth}x${s.video.baseHeight} → Output ${s.video.outputWidth}x${s.video.outputHeight} @ ${s.video.fps} FPS`;
+        document.getElementById('rtmpServer').value = s.stream.server || '';
+      }
+    }
+    async function savePrefs() {
+      const res = await post('/api/hub/preferences', {
+        confirmGoLive: document.getElementById('prefConfirmLive').checked,
+        autoRecordOnLive: document.getElementById('prefAutoRecord').checked
+      });
+      renderPrefs(res);
+      document.getElementById('settingsMsg').textContent = 'Preferences saved.';
+    }
+    async function saveStreamSettings() {
+      const res = await post('/api/obs/settings/stream', {
+        server: document.getElementById('rtmpServer').value,
+        key: document.getElementById('rtmpKey').value
+      });
+      document.getElementById('settingsMsg').textContent = res.error || 'Stream server & key saved into OBS!';
+    }
+    async function applyVideoPreset(preset) {
+      const res = await post('/api/obs/settings/video', { preset });
+      document.getElementById('settingsMsg').textContent = res.error || `Applied ${preset} (Rec. Bitrate: ${res.recommendedBitrateKbps} kbps)`;
+      if (!res.error) loadObsSettings();
+    }
+    async function saveGoal() {
+      await post('/api/overlay/goal', {
+        enabled: document.getElementById('goalEnabled').checked,
+        title: document.getElementById('goalTitle').value,
+        current: Number(document.getElementById('goalCurrent').value),
+        target: Number(document.getElementById('goalTarget').value)
+      });
+    }
+    async function savePoll(reset) {
+      await post('/api/overlay/poll', {
+        enabled: document.getElementById('pollEnabled').checked,
+        question: document.getElementById('pollQ').value,
+        opt1: document.getElementById('pollOpt1').value,
+        opt2: document.getElementById('pollOpt2').value,
+        reset
+      });
+    }
+    function pinMsg(id) { post('/api/overlay/pin', id ? msgStore.get(id) : {}); }
+    async function triggerAi() {
+      const res = await post('/api/ai/trigger', { force: true });
+      document.getElementById('aiStatus').textContent = res.skipped ? res.reason : 'AI Crew posted!';
+    }
+    async function togglePause() { renderAi(await post('/api/ai/config', { paused: !aiPaused })); }
+    async function toggleMic() {
+      if (micRunning) renderMic(await post('/api/mic/stop'));
+      else {
+        const dev = document.getElementById('micDeviceSelect')?.value || '';
+        renderMic(await post('/api/mic/start', { model: document.getElementById('micModel').value, device: dev }));
+      }
+    }
+    async function connectSsn() { renderSsn(await post('/api/ssn/connect', { url: document.getElementById('ssnWsUrl').value })); }
+    async function disconnectSsn() { renderSsn(await post('/api/ssn/disconnect')); }
+    async function saveAiConfig() {
+      const res = await post('/api/ai/config', {
+        provider: document.getElementById('aiProvider').value,
+        endpoint: document.getElementById('aiEndpoint').value,
+        model: document.getElementById('aiModel').value,
+        apiKey: document.getElementById('aiKey').value,
+        cooldownSec: Number(document.getElementById('aiCooldown').value),
+        autoBanter: document.getElementById('aiAutoBanter').checked,
+        quietSec: Number(document.getElementById('aiQuietSec').value)
+      });
+      renderAi(res);
+      document.getElementById('aiStatus').textContent = 'AI settings saved locally.';
+    }
+    function copyUrl(suffix) {
+      const url = `${location.origin}${suffix}`;
+      navigator.clipboard?.writeText(url);
+      document.getElementById('aiStatus').textContent = `Copied: ${url}`;
+    }
+
+    document.getElementById('simForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const text = document.getElementById('simText').value.trim();
+      if (!text) return;
+      await post('/api/chat', {
+        platform: document.getElementById('simPlatform').value,
+        user: document.getElementById('simUser').value || 'Viewer',
+        text
+      });
+      document.getElementById('simText').value = '';
+    };
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) pollPreview();
+    });
+
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    ws.onmessage = (ev) => {
+      const { event, payload } = JSON.parse(ev.data);
+      if (event === 'init') {
+        renderObs(payload.obs);
+        renderAi(payload.ai);
+        renderMic(payload.mic);
+        renderSsn(payload.ssn);
+        renderDestinations(payload.destinations);
+        renderMultistream(payload.multistream);
+        renderPrefs(payload.preferences || {});
+        renderOverlayTheme(payload.overlayTheme);
+        document.getElementById('clearPinBtn').style.display = payload.pinnedMessage ? 'inline-block' : 'none';
+        chatFeed.innerHTML = ''; miniList.innerHTML = '';
+        payload.messages.forEach(appendMessage);
+      } else if (event === 'obs_state') renderObs(payload);
+      else if (event === 'obs_stats') renderObsStats(payload);
+      else if (event === 'ai_config') renderAi(payload);
+      else if (event === 'overlay_theme') renderOverlayTheme(payload);
+      else if (event === 'destinations') renderDestinations(payload);
+      else if (event === 'multistream_state') renderMultistream(payload);
+      else if (event === 'mic_state') renderMic(payload);
+      else if (event === 'ssn_state') renderSsn(payload);
+      else if (event === 'preferences') renderPrefs(payload);
+      else if (event === 'chat_message') appendMessage(payload);
+      else if (event === 'pinned_message') document.getElementById('clearPinBtn').style.display = payload ? 'inline-block' : 'none';
+    };
+  </script>
+</body>
+</html>

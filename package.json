@@ -1,0 +1,13 @@
+{
+  "name": "livegoblin",
+  "version": "0.1.0",
+  "description": "LiveGoblin: Compact $0/month OBS Control Hub, Zero-Reencode Multistreamer, Unified Chat & AI Crew Overlay",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "obs-websocket-js": "^5.0.6",
+    "ws": "^8.18.0"
+  }
+}
