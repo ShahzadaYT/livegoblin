@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import OBSWebSocket from 'obs-websocket-js';
@@ -107,6 +107,36 @@ const SOURCE_KINDS = {
   text: { obsKind: 'text_gdiplus_v3', settings: { text: 'LiveGoblin Live' } }
 };
 
+function dpapiEncrypt(plain) {
+  const s = String(plain || '');
+  if (process.platform !== 'win32' || !s || s.startsWith('dpapi:')) return s;
+  try {
+    const out = execFileSync(
+      'powershell',
+      ['-NoProfile', '-Command', "Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($env:LG_SEC), $null, 'CurrentUser'))"],
+      { env: { ...process.env, LG_SEC: s }, encoding: 'utf8', timeout: 5000 }
+    );
+    return `dpapi:${out.trim()}`;
+  } catch {
+    return s;
+  }
+}
+
+function dpapiDecrypt(val) {
+  const s = String(val || '');
+  if (process.platform !== 'win32' || !s.startsWith('dpapi:')) return s;
+  try {
+    const out = execFileSync(
+      'powershell',
+      ['-NoProfile', '-Command', "Add-Type -AssemblyName System.Security; [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($env:LG_SEC), $null, 'CurrentUser'))"],
+      { env: { ...process.env, LG_SEC: s.slice(6) }, encoding: 'utf8', timeout: 5000 }
+    );
+    return out;
+  } catch {
+    return '';
+  }
+}
+
 function loadConfig() {
   const defaults = {
     obsUrl: 'ws://127.0.0.1:4455',
@@ -148,14 +178,21 @@ function loadConfig() {
   try {
     if (fs.existsSync(CONFIG_PATH)) {
       const saved = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+      const dests = (Array.isArray(saved.destinations) ? saved.destinations : []).map((d) => ({
+        ...d,
+        key: dpapiDecrypt(d.key || '')
+      }));
+      const aiSaved = { ...defaults.ai, ...(saved.ai || {}) };
+      aiSaved.apiKey = dpapiDecrypt(aiSaved.apiKey || '');
       return {
         ...defaults,
         ...saved,
-        destinations: Array.isArray(saved.destinations) ? saved.destinations : [],
+        obsPassword: dpapiDecrypt(saved.obsPassword || ''),
+        destinations: dests,
         channels: { ...defaults.channels, ...(saved.channels || {}) },
         preferences: { ...defaults.preferences, ...(saved.preferences || {}) },
         overlayTheme: { ...defaults.overlayTheme, ...(saved.overlayTheme || {}) },
-        ai: { ...defaults.ai, ...(saved.ai || {}) }
+        ai: aiSaved
       };
     }
   } catch {
@@ -165,7 +202,13 @@ function loadConfig() {
 }
 
 function saveConfig(cfg) {
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+  const out = {
+    ...cfg,
+    obsPassword: dpapiEncrypt(cfg.obsPassword || ''),
+    destinations: (cfg.destinations || []).map((d) => ({ ...d, key: dpapiEncrypt(d.key || '') })),
+    ai: { ...(cfg.ai || {}), apiKey: dpapiEncrypt(cfg.ai?.apiKey || '') }
+  };
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(out, null, 2), 'utf8');
 }
 
 const config = loadConfig();
@@ -1069,6 +1112,46 @@ const server = http.createServer(async (req, res) => {
       const masked = maskDestinations(config.destinations);
       broadcast('destinations', masked);
       return sendJson(res, 200, { ok: true, destinations: masked });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/multistream/test') {
+      const body = await readJsonBody(req);
+      const targets = Array.isArray(body.targets) && body.targets.length
+        ? body.targets
+        : config.destinations.filter((d) => d.enabled && d.server);
+      if (!targets.length) {
+        return sendJson(res, 400, { error: 'Add and enable at least one destination to test.' });
+      }
+      const results = await Promise.all(targets.map((t) => new Promise((resolve) => {
+        const srv = String(t.server || '').trim();
+        const name = String(t.name || t.platform || 'RTMP').slice(0, 32);
+        if (!isValidRtmpUrl(srv)) {
+          return resolve({ name, server: srv, reachable: false, latencyMs: null, error: 'Invalid RTMP URL' });
+        }
+        try {
+          const u = new URL(srv);
+          const port = Number(u.port || (u.protocol === 'rtmps:' ? 443 : 1935));
+          const t0 = Date.now();
+          const sock = net.createConnection({ host: u.hostname, port });
+          sock.setTimeout(3000);
+          sock.once('connect', () => {
+            const latencyMs = Date.now() - t0;
+            sock.destroy();
+            resolve({ name, server: srv, host: u.hostname, port, reachable: true, latencyMs });
+          });
+          sock.once('timeout', () => { sock.destroy(); resolve({ name, server: srv, reachable: false, latencyMs: null, error: 'Timed out' }); });
+          sock.once('error', (err) => { sock.destroy(); resolve({ name, server: srv, reachable: false, latencyMs: null, error: err?.code || 'Connect failed' }); });
+        } catch {
+          resolve({ name, server: srv, reachable: false, latencyMs: null, error: 'Invalid URL' });
+        }
+      })));
+      const relayPort1935Free = await isPortFree(1935);
+      return sendJson(res, 200, {
+        ok: true,
+        allReachable: results.every((r) => r.reachable),
+        ffmpegAvailable: state.multistream.ffmpegAvailable,
+        relayPort1935Free,
+        results
+      });
     }
     if (req.method === 'POST' && url.pathname === '/api/multistream/start') {
       const active = config.destinations.filter((d) => d.enabled && d.server && d.key);

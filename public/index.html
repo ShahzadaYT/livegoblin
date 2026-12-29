@@ -447,7 +447,10 @@
         <div class="card">
           <div class="row" style="justify-content:space-between">
             <h3>Multistream Destinations ($0, 0 GB VRAM)</h3>
-            <span id="multiStatusPill" style="font-size:11px;color:var(--teal);font-weight:700">Idle</span>
+            <div class="row" style="gap:8px">
+              <span style="font-size:11px;color:var(--muted)">🔒 DPAPI Encrypted</span>
+              <span id="multiStatusPill" style="font-size:11px;color:var(--teal);font-weight:700">Idle</span>
+            </div>
           </div>
           <div class="row">
             <select id="destPlatform" onchange="fillDestServer()" style="width:120px">
@@ -459,6 +462,7 @@
               <option value="custom">Custom RTMP</option>
             </select>
             <input id="destName" placeholder="Label (e.g. Twitch)" style="width:120px" />
+            <button class="mini-btn" title="Open platform dashboard to copy your stream key" onclick="openPlatformKeyPage()">Get Key ↗</button>
           </div>
           <label>RTMP Server <input id="destServer" value="rtmp://live.twitch.tv/app" /></label>
           <div class="row">
@@ -490,10 +494,12 @@
           <div class="row" style="justify-content:space-between;margin-top:4px">
             <span id="bwEstimate" style="font-size:11px;color:var(--muted)">0 enabled (~0 Mbps upload)</span>
             <div class="row">
+              <button onclick="testMultistreamConnections()">Test Connections</button>
               <button class="btn-teal" onclick="startMultistream()">Go Live to All Enabled</button>
               <button onclick="stopMultistream()">Stop Multistream</button>
             </div>
           </div>
+          <div id="multiTestBox" style="font-size:11px;color:var(--muted)"></div>
         </div>
 
         <div class="card">
@@ -1165,6 +1171,33 @@
       document.getElementById('micStatusText').textContent = `Status: ${lastMicState.status}${lastMicState.lastError ? ` (${lastMicState.lastError})` : ''}`;
       document.getElementById('micLastHeard').textContent = `Last heard: ${lastMicState.lastTranscript || '—'}`;
       updateMicHeardBar();
+    }
+
+    const KEY_DASHBOARDS = {
+      twitch: 'https://dashboard.twitch.tv/settings/stream',
+      youtube: 'https://studio.youtube.com/channel/UC/livestreaming',
+      kick: 'https://kick.com/dashboard/settings/stream',
+      facebook: 'https://www.facebook.com/live/producer',
+      tiktok: 'https://livecenter.tiktok.com/'
+    };
+    function openPlatformKeyPage() {
+      const p = document.getElementById('destPlatform')?.value || 'twitch';
+      const u = KEY_DASHBOARDS[p];
+      if (u) window.open(u, '_blank', 'noopener');
+    }
+    async function testMultistreamConnections() {
+      const box = document.getElementById('multiTestBox');
+      if (box) { box.style.color = 'var(--muted)'; box.textContent = 'Testing RTMP reachability...'; }
+      const res = await post('/api/multistream/test', {});
+      if (res.error) {
+        if (box) { box.style.color = '#f87171'; box.textContent = res.error; }
+        return;
+      }
+      const summary = (res.results || []).map((r) => `${r.name}: ${r.reachable ? `OK (${r.latencyMs} ms)` : r.error}`).join(' · ');
+      if (box) {
+        box.style.color = res.allReachable ? 'var(--teal)' : '#f87171';
+        box.textContent = `${summary} · FFmpeg: ${res.ffmpegAvailable ? 'OK' : 'Missing'}`;
+      }
     }
 
     const RTMP_SERVERS = {

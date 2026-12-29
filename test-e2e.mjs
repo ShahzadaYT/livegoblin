@@ -117,6 +117,34 @@ async function main() {
         body: '{"platform":"twitch","server":"rtmp://live.twitch.tv/app","key":"bad|key"}'
       });
       assert.equal(badKey.status, 400);
+      const rtmpTest = await req('/api/multistream/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          targets: [
+            { name: 'Twitch', server: 'rtmp://live.twitch.tv/app' },
+            { name: 'YouTube', server: 'rtmp://a.rtmp.youtube.com/live2' }
+          ]
+        })
+      });
+      assert.equal(rtmpTest.status, 200);
+      assert.equal(rtmpTest.json.results.length, 2);
+      assert.equal(rtmpTest.json.allReachable, true);
+      const added = await req('/api/multistream/destinations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"id":"e2e-dpapi-tmp","platform":"twitch","server":"rtmp://live.twitch.tv/app","key":"live_e2e_secret_9876"}'
+      });
+      assert.equal(added.status, 200);
+      const savedDisk = JSON.parse(fs.readFileSync('config.local.json', 'utf8'));
+      const savedEntry = (savedDisk.destinations || []).find((d) => d.id === 'e2e-dpapi-tmp');
+      assert.ok(savedEntry && savedEntry.key.startsWith('dpapi:'), 'Expected DPAPI-encrypted key on disk');
+      const del = await req('/api/multistream/destinations/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"id":"e2e-dpapi-tmp"}'
+      });
+      assert.equal(del.status, 200);
     });
 
     await check('UI, Overlays, Widgets & AI Crew', async () => {
