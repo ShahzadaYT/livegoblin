@@ -6,13 +6,31 @@
   <title>LiveGoblin — Broadcast Studio</title>
   <style>
     :root {
-      --bg: #080b10; --bar: #0c1017; --panel: #0e131b; --panel-2: #151c27;
-      --border: #1d2736; --text: #e6edf3; --muted: #8b949e;
-      --teal: #2dd4bf; --cyan: #22d3ee; --amber: #f59e0b; --red: #ef4444;
+      --bg: #070a0f; --bar: #0b1018; --panel: #0f1520; --panel-2: #161f2e;
+      --border: #202c3f; --text: #eef2f6; --muted: #8a97a8;
+      --teal: #2dd4bf; --cyan: #22d3ee; --amber: #f59e0b; --red: #ef4444; --warn: #f59e0b;
     }
     * { box-sizing: border-box; }
+    *::-webkit-scrollbar { width: 6px; height: 6px; }
+    *::-webkit-scrollbar-track { background: transparent; }
+    *::-webkit-scrollbar-thumb { background: #263449; border-radius: 999px; }
+    *::-webkit-scrollbar-thumb:hover { background: #364a66; }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: Inter, system-ui, -apple-system, sans-serif; font-size: 13px; overflow: hidden; }
-    .app { display: grid; grid-template-rows: 46px 1fr 48px; height: 100vh; }
+    .app { display: grid; grid-template-rows: 48px 1fr 48px; height: 100vh; }
+    .mono { font-family: ui-monospace, 'Cascadia Code', Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .on-air-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: .06em; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
+    .on-air-pill.live { background: rgba(239,68,68,0.16); border-color: rgba(239,68,68,0.55); color: #fca5a5; }
+    .on-air-pill .dot { width: 7px; height: 7px; background: var(--muted); }
+    .on-air-pill.live .dot { background: var(--red); box-shadow: 0 0 8px var(--red); animation: blink 1.2s infinite; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .vu-bar { height: 4px; border-radius: 999px; background: #1e293b; overflow: hidden; margin-top: 2px; }
+    .vu-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--teal), var(--cyan), var(--amber)); transition: width 0.18s ease; }
+    .toast-wrap { position: fixed; right: 16px; bottom: 58px; display: flex; flex-direction: column; gap: 8px; z-index: 90; pointer-events: none; max-width: 360px; }
+    .toast { background: rgba(15, 21, 32, 0.96); border: 1px solid var(--border); border-left: 4px solid var(--teal); color: var(--text); padding: 10px 14px; border-radius: 10px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); font-size: 12px; pointer-events: auto; animation: slideToast .2s ease; }
+    .toast.err { border-left-color: var(--red); color: #fecaca; }
+    .toast.warn { border-left-color: var(--amber); color: #fde68a; }
+    @keyframes slideToast { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    .t-ok { color: var(--teal) !important; } .t-warn { color: var(--amber) !important; } .t-bad { color: var(--red) !important; }
 
     /* Top Nav (Streamlabs Desktop style) */
     .topbar {
@@ -157,6 +175,7 @@
         <button class="tab-btn" onclick="switchView('ai', this)">AI Crew</button>
       </div>
       <div class="row">
+        <span id="onAirPill" class="on-air-pill"><span class="dot"></span><span id="onAirLabel">STANDBY</span><span id="streamTimer" class="mono">00:00:00</span></span>
         <button id="dualSwitch" class="switch-pill" title="Toggle Dual Output (PC 16:9 + Mobile 9:16)" onclick="toggleDualOutput()">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="13" height="10" rx="2"/><rect x="17" y="7" width="5" height="12" rx="1"/></svg>
           <span>Dual Output</span>
@@ -252,8 +271,8 @@
                     <option value="browser">Overlay</option>
                     <option value="text">Text</option>
                   </select>
-                  <button class="mini-btn" title="Refresh detected monitors, webcams, windows & audio" onclick="loadDetectedDevices()">Detect</button>
-                  <button class="mini-btn" onclick="addSelectedSource()">+ Add</button>
+                  <button class="mini-btn" title="Refresh detected monitors, webcams, windows & audio" onclick="loadDetectedDevices(true)">Detect</button>
+                  <button class="mini-btn" onclick="openSourcePicker()">+ Add</button>
                 </div>
               </div>
               <div id="sourcesBox" class="dock-body"><span style="color:var(--muted)">No active scene</span></div>
@@ -553,10 +572,10 @@
     <footer class="footer">
       <div class="row" style="gap:16px">
         <span class="row" style="gap:6px"><span id="obsDot" class="dot ok"></span><strong id="obsStatusText">Engine Ready</strong></span>
-        <span class="stat">FPS: <strong id="statFps">0</strong></span>
-        <span class="stat">Render: <strong id="statFrameMs">0 ms</strong></span>
-        <span class="stat">CPU: <strong id="statCpu">0%</strong></span>
-        <span class="stat">Skipped: <strong id="statSkip">0</strong></span>
+        <span class="stat">FPS: <strong id="statFps" class="mono">0</strong></span>
+        <span class="stat">Render: <strong id="statFrameMs" class="mono">0 ms</strong></span>
+        <span class="stat">CPU: <strong id="statCpu" class="mono">0%</strong></span>
+        <span class="stat">Skipped: <strong id="statSkip" class="mono">0</strong></span>
       </div>
       <div class="row">
         <button onclick="testAllWidgets()">Test Widgets</button>
@@ -736,13 +755,81 @@
     </div>
   </div>
 
+  <!-- Source Picker Modal -->
+  <div id="sourcePickerModal" class="modal-bg">
+    <div class="modal" style="grid-template-columns:1fr;height:auto;max-height:84vh;width:min(560px,92vw)">
+      <div class="modal-head">
+        <span>Add Source to Active Scene</span>
+        <button class="mini-btn" onclick="closeSourcePicker()">Close</button>
+      </div>
+      <div class="modal-body" style="gap:10px">
+        <div class="row" style="justify-content:space-between">
+          <span style="color:var(--muted);font-size:12px">Click any detected hardware/window or add a preset:</span>
+          <button class="mini-btn" onclick="refreshSourcePicker()">Refresh Devices</button>
+        </div>
+        <div id="sourcePickerList" style="display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto"></div>
+        <div class="row" style="border-top:1px solid var(--border);padding-top:10px">
+          <button class="btn-teal" onclick="addSelectedSource(); closeSourcePicker()">Add Selected Dropdown Preset</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scene Prompt Modal -->
+  <div id="scenePromptModal" class="modal-bg">
+    <div class="modal" style="grid-template-columns:1fr;height:auto;width:min(400px,92vw)">
+      <div class="modal-head">
+        <span>Create New Scene</span>
+        <button class="mini-btn" onclick="closeScenePrompt()">Close</button>
+      </div>
+      <div class="modal-body">
+        <label>Scene Name <input id="newSceneNameInput" value="Just Chatting" /></label>
+        <div class="row" style="justify-content:flex-end">
+          <button onclick="closeScenePrompt()">Cancel</button>
+          <button class="btn-teal" onclick="confirmAddScene()">Create Scene</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastWrap" class="toast-wrap"></div>
+
   <script>
     const chatFeed = document.getElementById('chatFeed');
     const miniList = document.getElementById('miniList');
-    let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, obsHasOverlaySource = false, previewOn = true, previewTimer = null, volDebounce = null;
+    let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, obsHasOverlaySource = false, previewOn = true, previewTimer = null, previewAbort = null, volDebounce = null, bestEncoder = 'h264_nvenc';
     let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, engineMode = 'obs', verticalScene = 'Vertical Live (9:16)', mobileLayout = 'compact';
     let lastWizardData = null;
     const msgStore = new Map();
+
+    function showToast(msg, type = 'ok') {
+      const wrap = document.getElementById('toastWrap');
+      if (!wrap || !msg) return;
+      const t = document.createElement('div');
+      t.className = `toast ${type}`;
+      t.textContent = msg;
+      wrap.appendChild(t);
+      setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 250); }, 3600);
+    }
+
+    function formatDuration(sec) {
+      const s = Math.max(0, Number(sec || 0));
+      const h = String(Math.floor(s / 3600)).padStart(2, '0');
+      const m = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+      const r = String(s % 60).padStart(2, '0');
+      return `${h}:${m}:${r}`;
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeSettings(); closeWizard(); closeSourcePicker(); closeScenePrompt();
+      } else if (e.ctrlKey && ['1', '2', '3', '4'].includes(e.key)) {
+        const tabs = ['studio', 'widgets', 'multi', 'ai'];
+        const btns = document.querySelectorAll('.tab-btn');
+        const idx = Number(e.key) - 1;
+        if (btns[idx]) { e.preventDefault(); switchView(tabs[idx], btns[idx]); }
+      }
+    });
 
     function switchView(name, btn) {
       document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
@@ -883,10 +970,7 @@
     async function toggleGameMode() {
       const res = await post('/api/hub/preferences', { gameMode: !gameMode });
       renderPrefs(res);
-      if (obsConnected) {
-        if (previewTimer) clearInterval(previewTimer);
-        previewTimer = setInterval(pollPreview, gameMode ? 5000 : 1500);
-      }
+      schedulePreviewPoll();
     }
 
     async function toggleDualOutput() {
@@ -895,12 +979,12 @@
     }
 
     async function toggleStudioMode() {
-      if (!obsConnected) return alert('Connect OBS first.');
+      if (!obsConnected) return showToast('Connect OBS first.', 'warn');
       renderObs(await post('/api/obs/studio-mode', { enabled: !studioMode }));
     }
 
     async function setupDualScene() {
-      if (!obsConnected) return alert('Connect OBS first.');
+      if (!obsConnected) return showToast('Connect OBS first.', 'warn');
       const res = await post('/api/obs/dual/setup');
       if (res.preferences) renderPrefs(res.preferences);
       if (res.obs) renderObs(res.obs);
@@ -916,23 +1000,36 @@
       pollPreview();
     }
 
+    function schedulePreviewPoll() {
+      if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
+      if (!obsConnected || !previewOn || document.hidden) return;
+      const delay = gameMode ? 3500 : 900;
+      previewTimer = setTimeout(async () => {
+        await pollPreview();
+        schedulePreviewPoll();
+      }, delay);
+    }
+
     async function pollPreview() {
       const studioActive = document.getElementById('view-studio')?.classList.contains('active');
       if (!obsConnected || !previewOn || document.hidden || !studioActive) return;
+      if (previewAbort) previewAbort.abort();
+      previewAbort = new AbortController();
+      const timer = setTimeout(() => previewAbort?.abort(), 3000);
       try {
-        const data1 = await (await fetch('/api/obs/preview')).json();
+        const data1 = await (await fetch('/api/obs/preview', { signal: previewAbort.signal })).json();
         const img1 = document.getElementById('previewImg1');
         const ph = document.getElementById('previewPlaceholder');
         if (data1.imageData) { img1.src = data1.imageData; img1.style.display = 'block'; ph.style.display = 'none'; }
         if (dualOutput) {
           const vScene = verticalScene || '';
-          const data2 = await (await fetch(`/api/obs/preview?scene=${encodeURIComponent(vScene)}`)).json();
+          const data2 = await (await fetch(`/api/obs/preview?scene=${encodeURIComponent(vScene)}`, { signal: previewAbort.signal })).json();
           const img2 = document.getElementById('previewImg2');
           const dph = document.getElementById('dualPlaceholder');
           if (data2.imageData) { img2.src = data2.imageData; img2.style.display = 'block'; dph.style.display = 'none'; }
           else { img2.style.display = 'none'; dph.style.display = 'block'; }
         }
-      } catch {}
+      } catch {} finally { clearTimeout(timer); }
     }
 
     function escapeHtml(s) {
@@ -1035,10 +1132,9 @@
       document.getElementById('btnVcam').textContent = obs.virtualCam ? 'Stop Virtual Cam' : 'Virtual Cam (TikTok)';
 
       if (obs.connected && !previewTimer) {
-        pollPreview();
-        previewTimer = setInterval(pollPreview, gameMode ? 5000 : 1500);
+        pollPreview().then(schedulePreviewPoll);
       } else if (!obs.connected && previewTimer) {
-        clearInterval(previewTimer); previewTimer = null;
+        clearTimeout(previewTimer); previewTimer = null;
         document.getElementById('previewImg1').style.display = 'none';
         document.getElementById('previewPlaceholder').style.display = 'block';
       }
@@ -1088,8 +1184,8 @@
           row.innerHTML = `
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(src.sourceName)}</span>
             <div class="row" style="gap:4px;flex-shrink:0">
-              <button class="mini-btn" title="Lock/Unlock">${src.locked ? '🔒' : '🔓'}</button>
-              <button class="mini-btn" title="Show/Hide">${src.enabled ? '👁' : '🚫'}</button>
+              <button class="mini-btn" title="Lock/Unlock">${src.locked ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>'}</button>
+              <button class="mini-btn" title="Show/Hide">${src.enabled ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'}</button>
             </div>
           `;
           const btns = row.querySelectorAll('button');
@@ -1111,9 +1207,10 @@
           row.innerHTML = `
             <div class="mixer-top">
               <span>${escapeHtml(a.name)} <span style="color:var(--muted)">(${a.volumeDb} dB)</span></span>
-              <button class="mini-btn">${a.muted ? '🔇 Muted' : `🔊 ${pct}%`}</button>
+              <button class="mini-btn">${a.muted ? 'Muted' : `${pct}%`}</button>
             </div>
             <input type="range" min="0" max="100" value="${pct}" />
+            <div class="vu-bar"><div class="vu-fill" style="width:${a.muted ? 0 : Math.min(100, Math.round(pct * 0.72))}%"></div></div>
           `;
           row.querySelector('button').onclick = () => post('/api/obs/audio/mute', { inputName: a.name });
           row.querySelector('input').oninput = (e) => {
@@ -1162,9 +1259,9 @@
         box.appendChild(row);
       });
     }
-    async function loadDetectedDevices() {
+    async function loadDetectedDevices(force = false) {
       try {
-        const res = await fetch('/api/devices/detect');
+        const res = await fetch(`/api/devices/detect${force ? '?refresh=1' : ''}`);
         detectedDevices = await res.json();
         renderDetectedSources();
         renderDetectedMixer();
@@ -1284,7 +1381,7 @@
         server: document.getElementById('destServer').value,
         key: document.getElementById('destKey').value
       });
-      if (res.error) return alert(res.error);
+      if (res.error) return showToast(res.error, 'err');
       document.getElementById('destKey').value = '';
       renderDestinations(res.destinations);
     }
@@ -1297,11 +1394,11 @@
           encoder: 'h264_nvenc',
           audioDevice: document.getElementById('stAudio').value
         });
-        if (res.error) return alert(res.error);
+        if (res.error) return showToast(res.error, 'err');
         renderStandalone(res);
       } else {
         const res = await post('/api/multistream/start');
-        if (res.error) return alert(res.error);
+        if (res.error) return showToast(res.error, 'err');
         renderMultistream(res);
       }
     }
@@ -1398,9 +1495,20 @@
       if (!s) return;
       obsStreaming = Boolean(s.streaming);
       document.getElementById('statFps').textContent = s.fps || 0;
-      document.getElementById('statFrameMs').textContent = `${s.frameTimeMs || 0} ms`;
+      const fmEl = document.getElementById('statFrameMs');
+      const fm = Number(s.frameTimeMs || 0);
+      fmEl.textContent = `${fm} ms`;
+      fmEl.className = 'mono ' + (fm <= 5 ? 't-ok' : fm <= 12 ? 't-warn' : 't-bad');
       document.getElementById('statCpu').textContent = `${s.cpuUsage || 0}%`;
       document.getElementById('statSkip').textContent = s.skippedFrames || 0;
+      const pill = document.getElementById('onAirPill');
+      const lbl = document.getElementById('onAirLabel');
+      const tmr = document.getElementById('streamTimer');
+      if (pill && lbl && tmr) {
+        pill.classList.toggle('live', obsStreaming);
+        lbl.textContent = obsStreaming ? 'ON AIR' : 'STANDBY';
+        tmr.textContent = formatDuration(s.streamDurationSec || 0);
+      }
       const btnStream = document.getElementById('btnStream');
       btnStream.textContent = s.streaming ? 'End Stream' : 'Go Live';
       btnStream.className = (s.streaming ? 'btn-red' : 'btn-teal') + ' go-live';
@@ -1422,26 +1530,65 @@
         const res = await post('/api/standalone/start', {
           resolution: document.getElementById('stRes')?.value || '1920x1080',
           fps: Number(document.getElementById('stFps')?.value || 60),
-          encoder: 'h264_nvenc',
+          encoder: bestEncoder || 'h264_nvenc',
           audioDevice: document.getElementById('stAudio')?.value || ''
         });
-        if (res.error) alert(res.error);
-        else renderStandalone(res);
+        if (res.error) showToast(res.error, 'err');
+        else { renderStandalone(res); showToast('Standalone stream started!'); }
         return;
       }
-      if (!obsConnected) return alert('Pro Engine is still starting. Wait a moment or switch to Standalone (GPU) in the top bar.');
+      if (!obsConnected) return showToast('Built-in OBS engine is on standby. Click Start Built-In Engine in Scenes.', 'warn');
       if (confirmGoLive && !obsStreaming && !confirm('Start streaming live to your configured OBS destinations?')) return;
       obsAction('toggleStream');
     }
     function promptAddScene() {
-      const name = prompt('New scene name:', 'Just Chatting');
-      if (name) post('/api/obs/scene/create', { sceneName: name });
+      document.getElementById('scenePromptModal').classList.add('open');
+      document.getElementById('newSceneNameInput').focus();
     }
-    function createStarterScenes() { post('/api/obs/scene/starter'); }
-    function addSelectedSource() {
+    function closeScenePrompt() { document.getElementById('scenePromptModal').classList.remove('open'); }
+    async function confirmAddScene() {
+      const name = document.getElementById('newSceneNameInput').value.trim();
+      if (!name) return showToast('Enter a scene name.', 'warn');
+      closeScenePrompt();
+      const res = await post('/api/obs/scene/create', { sceneName: name });
+      if (res.error) showToast(res.error, 'err');
+      else showToast(`Scene "${name}" created`);
+    }
+    function openSourcePicker() {
+      document.getElementById('sourcePickerModal').classList.add('open');
+      renderSourcePickerList();
+    }
+    function closeSourcePicker() { document.getElementById('sourcePickerModal').classList.remove('open'); }
+    async function refreshSourcePicker() { await loadDetectedDevices(true); renderSourcePickerList(); }
+    function renderSourcePickerList() {
+      const list = document.getElementById('sourcePickerList');
+      if (!list) return;
+      list.innerHTML = '';
+      const addItem = (tag, label, kind, name, settings = {}) => {
+        const btn = document.createElement('button');
+        btn.className = 'item-row';
+        btn.style.width = '100%';
+        btn.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="badge b-tiktok">${tag}</span>${escapeHtml(label)}</span><span style="color:var(--teal);font-size:11px">+ Add</span>`;
+        btn.onclick = async () => {
+          const r = await post('/api/obs/source/add', { kind, sourceName: name, settings });
+          if (r.error) showToast(r.error, 'err');
+          else { showToast(`Added "${name}"`); closeSourcePicker(); }
+        };
+        list.appendChild(btn);
+      };
+      (detectedDevices.videoDevices || []).forEach((v) => addItem('WEBCAM', v, 'webcam', `Cam: ${v}`, { video_device_id: v }));
+      (detectedDevices.monitors || []).forEach((m, i) => addItem('SCREEN', `Monitor ${i + 1} (${m.width}x${m.height})`, 'display', `Display ${i + 1}`, { monitor: i }));
+      (detectedDevices.windows || []).slice(0, 8).forEach((w) => addItem('WINDOW', `${w.process} — ${w.title}`, 'window', `${w.process}`, {}));
+      (detectedDevices.audioDevices || []).forEach((a) => addItem('MIC', a, 'mic', `Mic: ${a}`, {}));
+      if (!list.children.length) list.innerHTML = '<span style="color:var(--muted)">No devices scanned yet—click Refresh Devices.</span>';
+    }
+    function createStarterScenes() { post('/api/obs/scene/starter'); showToast('Starter 1080p60 scenes synced'); }
+    async function addSelectedSource() {
       const kind = document.getElementById('addSourceKind').value;
-      const names = { game: 'Game Capture', display: 'Display Capture', webcam: 'Webcam', browser: 'LiveGoblin Overlay', text: 'Label' };
-      post('/api/obs/source/add', { kind, sourceName: names[kind] || kind });
+      const names = { game: 'Game Capture', window: 'Window Capture', display: 'Display Capture', webcam: 'Webcam', mic: 'Mic Audio', desktop: 'Desktop Audio', browser: 'LiveGoblin Overlay', text: 'Label' };
+      const r = await post('/api/obs/source/add', { kind, sourceName: names[kind] || kind });
+      if (r.error) showToast(r.error, 'err');
+      else showToast(`Added ${names[kind] || kind}`);
     }
     async function loadHealthAndDisplay() {
       try {
@@ -1633,6 +1780,7 @@
       const url = `${location.origin}${suffix}`;
       navigator.clipboard?.writeText(url);
       document.getElementById('aiStatus').textContent = `Copied: ${url}`;
+      showToast(`Copied ${suffix}`);
     }
 
     document.getElementById('simForm').onsubmit = async (e) => {

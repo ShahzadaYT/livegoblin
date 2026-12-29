@@ -50,6 +50,8 @@ async function main() {
       assert.equal(r.json.ok, true);
       assert.ok(r.json.memoryMb < 120, `Expected RAM < 120 MB, got ${r.json.memoryMb}`);
       assert.equal(r.json.ffmpegAvailable, true);
+      assert.ok(typeof r.json.bestEncoder === 'string' && r.json.bestEncoder.length > 0);
+      assert.ok(Array.isArray(r.json.availableEncoders) && r.json.availableEncoders.length >= 1);
     });
 
     await check('Auto-Optimizer Wizard (Hardware + Speed Test + Apply)', async () => {
@@ -158,6 +160,8 @@ async function main() {
       assert.ok(home.text.includes('stageOv9'));
       assert.ok(home.text.includes('Connect Live Chat'));
       assert.ok(home.text.includes('Install AI Mic Engine'));
+      assert.ok(home.text.includes('showToast'));
+      assert.ok(home.text.includes('sourcePickerModal'));
       assert.ok(!home.text.includes('Launch OBS Backend'));
       const setupSt = await req('/api/setup/status');
       assert.equal(setupSt.status, 200);

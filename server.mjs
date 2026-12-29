@@ -107,16 +107,20 @@ const SOURCE_KINDS = {
   text: { obsKind: 'text_gdiplus_v3', settings: { text: 'LiveGoblin Live' } }
 };
 
+const dpapiCache = new Map();
 function dpapiEncrypt(plain) {
   const s = String(plain || '');
   if (process.platform !== 'win32' || !s || s.startsWith('dpapi:')) return s;
+  if (dpapiCache.has(s)) return dpapiCache.get(s);
   try {
     const out = execFileSync(
       'powershell',
       ['-NoProfile', '-Command', "Add-Type -AssemblyName System.Security; [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($env:LG_SEC), $null, 'CurrentUser'))"],
       { env: { ...process.env, LG_SEC: s }, encoding: 'utf8', timeout: 5000 }
     );
-    return `dpapi:${out.trim()}`;
+    const enc = `dpapi:${out.trim()}`;
+    dpapiCache.set(s, enc);
+    return enc;
   } catch {
     return s;
   }
@@ -131,6 +135,7 @@ function dpapiDecrypt(val) {
       ['-NoProfile', '-Command', "Add-Type -AssemblyName System.Security; [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($env:LG_SEC), $null, 'CurrentUser'))"],
       { env: { ...process.env, LG_SEC: s.slice(6) }, encoding: 'utf8', timeout: 5000 }
     );
+    dpapiCache.set(out, s);
     return out;
   } catch {
     return '';
@@ -292,6 +297,7 @@ const state = {
   demoIdx: 0
 };
 
+let devicesCache = { ts: 0, data: null };
 let micProc = null;
 let ssnWs = null;
 let twitchWs = null;
@@ -300,8 +306,19 @@ let standaloneProc = null;
 let runtimeProc = null;
 let micInstallProc = null;
 
-execFile('ffmpeg', ['-version'], { timeout: 3000 }, (err) => {
+let availableEncoders = ['libx264'];
+let bestEncoder = 'libx264';
+
+execFile('ffmpeg', ['-hide_banner', '-encoders'], { timeout: 4000 }, (err, stdout, stderr) => {
   state.multistream.ffmpegAvailable = !err;
+  if (!err) {
+    const txt = `${stdout || ''}\n${stderr || ''}`;
+    const detected = ['h264_nvenc', 'h264_amf', 'h264_qsv', 'libx264'].filter((e) => txt.includes(e));
+    if (detected.length) {
+      availableEncoders = detected;
+      bestEncoder = detected[0];
+    }
+  }
 });
 
 const obs = new OBSWebSocket();
@@ -576,11 +593,15 @@ async function refreshObsStats() {
     lastStatsSig = sig;
     state.obs.streaming = streaming;
     state.obs.recording = recording;
+    if (streaming && !state.obs.streamStartedAt) state.obs.streamStartedAt = Date.now();
+    if (!streaming) state.obs.streamStartedAt = 0;
+    const streamDurationSec = state.obs.streamStartedAt ? Math.floor((Date.now() - state.obs.streamStartedAt) / 1000) : 0;
+    state.obs.streamDurationSec = streamDurationSec;
     state.obs.fps = fps;
     state.obs.cpuUsage = cpuUsage;
     state.obs.skippedFrames = skippedFrames;
     state.obs.frameTimeMs = frameTimeMs;
-    broadcast('obs_stats', { fps, cpuUsage, skippedFrames, frameTimeMs, streaming, recording });
+    broadcast('obs_stats', { fps, cpuUsage, skippedFrames, frameTimeMs, streaming, recording, streamDurationSec });
   } catch {}
 }
 
@@ -1002,7 +1023,9 @@ const server = http.createServer(async (req, res) => {
         ssnConnected: state.ssn.connected,
         multistreamActive: state.multistream.active,
         standaloneActive: state.standalone.active,
-        standaloneEngine: 'ddagrab-nvenc',
+        standaloneEngine: `ddagrab-${bestEncoder}`,
+        bestEncoder,
+        availableEncoders,
         ffmpegAvailable: state.multistream.ffmpegAvailable,
         aiProvider: config.ai.provider,
         dualOutput: config.preferences.dualOutput,
@@ -1066,6 +1089,10 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, state.setup);
     }
     if (req.method === 'GET' && url.pathname === '/api/devices/detect') {
+      const forceRefresh = url.searchParams.get('refresh') === '1';
+      if (!forceRefresh && devicesCache.data && Date.now() - devicesCache.ts < 15000) {
+        return sendJson(res, 200, devicesCache.data);
+      }
       const dshowP = new Promise((resolve) => {
         execFile('ffmpeg', ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'], { timeout: 4000 }, (_err, _stdout, stderr) => {
           const videoDevices = [];
@@ -1095,7 +1122,9 @@ const server = http.createServer(async (req, res) => {
         });
       });
       const [dshow, winInfo] = await Promise.all([dshowP, winP]);
-      return sendJson(res, 200, { ...winInfo, ...dshow });
+      const payload = { ...winInfo, ...dshow };
+      devicesCache = { ts: Date.now(), data: payload };
+      return sendJson(res, 200, payload);
     }
     if (req.method === 'GET' && url.pathname === '/api/standalone/audio-devices') {
       return execFile('ffmpeg', ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'], { timeout: 5000 }, (_err, _stdout, stderr) => {
@@ -1283,13 +1312,20 @@ const server = http.createServer(async (req, res) => {
       const [w, h] = resStr.split('x').map(Number);
       const fps = Math.max(24, Math.min(120, Number(body.fps || 60)));
       const bitrateKbps = Math.max(1500, Math.min(50000, Number(body.bitrateKbps || recommendedBitrateKbps(h, fps))));
-      const encoder = body.encoder === 'libx264' ? 'libx264' : 'h264_nvenc';
+      const encoder = availableEncoders.includes(body.encoder) ? body.encoder : bestEncoder;
       const audioDevice = String(body.audioDevice || '').replace(/["\r\n]/g, '').trim();
       const disp = await detectPrimaryDisplay();
       const nativeMatch = encoder === 'h264_nvenc' && w === disp.width && h === disp.height;
       const filterGraph = nativeMatch
         ? `ddagrab=framerate=${fps}:draw_mouse=1[v]`
         : `ddagrab=framerate=${fps}:draw_mouse=1,hwdownload,format=bgra,scale=${w}:${h}:flags=fast_bilinear,format=yuv420p[v]`;
+      const encFlags = encoder === 'h264_nvenc'
+        ? ['-preset', 'p4', '-tune', 'll', '-rc', 'cbr']
+        : encoder === 'h264_amf'
+          ? ['-quality', 'speed', '-rc', 'cbr']
+          : encoder === 'h264_qsv'
+            ? ['-preset', 'veryfast']
+            : ['-preset', 'ultrafast', '-tune', 'zerolatency'];
       const teeTargets = active
         .map((d) => `[f=flv:onfail=ignore]${d.server.replace(/\/$/, '')}/${d.key}`)
         .join('|');
@@ -1299,7 +1335,7 @@ const server = http.createServer(async (req, res) => {
         '-filter_complex', filterGraph,
         '-map', '[v]', '-map', '0:a',
         '-c:v', encoder,
-        ...(encoder === 'libx264' ? ['-preset', 'veryfast'] : ['-preset', 'p4', '-tune', 'll', '-rc', 'cbr']),
+        ...encFlags,
         '-b:v', `${bitrateKbps}k`, '-maxrate', `${bitrateKbps}k`, '-bufsize', `${bitrateKbps * 2}k`,
         '-g', String(fps * 2),
         '-c:a', 'aac', '-b:a', '160k',
@@ -1351,7 +1387,7 @@ const server = http.createServer(async (req, res) => {
         bitrateKbps = 5500;
       }
       const maxPlatforms = Math.max(1, Math.min(4, Math.floor(uploadMbps / 6) || 1));
-      const encoder = nvenc ? 'h264_nvenc' : 'libx264';
+      const encoder = bestEncoder;
       const engineMode = 'obs';
       return sendJson(res, 200, {
         hardware: {
@@ -1360,6 +1396,8 @@ const server = http.createServer(async (req, res) => {
           ramGb: Math.round(os.totalmem() / (1024 ** 3)),
           display: `${display.width}x${display.height}`,
           nvenc,
+          bestEncoder,
+          availableEncoders,
           obsAvailable: Boolean(resolveObsPath())
         },
         network: netSpeed,
@@ -2045,10 +2083,18 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`OBS 9:16 Overlay: http://127.0.0.1:${PORT}/overlay?layout=9x16`);
   if (process.env.LIVEGOBLIN_NO_AUTO_OBS !== '1') {
     ensureEngineReady().catch(() => {});
-    setInterval(() => {
-      if (!state.obs.connected && config.preferences.engineMode === 'obs') {
-        connectObs(config.obsUrl, config.obsPassword).catch(() => {});
-      }
-    }, 8000);
+    let reconnectDelay = 3000;
+    const scheduleReconnect = () => {
+      setTimeout(async () => {
+        if (!state.obs.connected && config.preferences.engineMode === 'obs' && !engineBooting) {
+          await connectObs(config.obsUrl, config.obsPassword).catch(() => {});
+          reconnectDelay = state.obs.connected ? 3000 : Math.min(20000, reconnectDelay * 2);
+        } else if (state.obs.connected) {
+          reconnectDelay = 3000;
+        }
+        scheduleReconnect();
+      }, reconnectDelay);
+    };
+    scheduleReconnect();
   }
 });
