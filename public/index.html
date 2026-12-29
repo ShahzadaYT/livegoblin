@@ -739,7 +739,7 @@
   <script>
     const chatFeed = document.getElementById('chatFeed');
     const miniList = document.getElementById('miniList');
-    let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, previewOn = true, previewTimer = null, volDebounce = null;
+    let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, obsHasOverlaySource = false, previewOn = true, previewTimer = null, volDebounce = null;
     let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, engineMode = 'obs', verticalScene = 'Vertical Live (9:16)', mobileLayout = 'compact';
     let lastWizardData = null;
     const msgStore = new Map();
@@ -749,6 +749,10 @@
       document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
       document.getElementById(`view-${name}`).classList.add('active');
       btn.classList.add('active');
+      if (name === 'studio') {
+        pollPreview();
+        setTimeout(scaleStageOverlays, 30);
+      }
     }
 
     function openSettings() {
@@ -782,6 +786,17 @@
     window.addEventListener('resize', scaleStageOverlays);
     setTimeout(scaleStageOverlays, 50);
 
+    function syncStageOverlayVisibility() {
+      const obsNative = obsConnected && obsHasOverlaySource && previewOn;
+      const showLocal = stageOverlayOn && !obsNative;
+      document.getElementById('stageOv16').style.display = showLocal ? 'block' : 'none';
+      document.getElementById('stageOv9').style.display = showLocal ? 'block' : 'none';
+      document.getElementById('overlayToggleBtn').textContent = obsNative ? 'Overlay: OBS' : (stageOverlayOn ? 'Overlay: ON' : 'Overlay: OFF');
+      const hasImg1 = document.getElementById('previewImg1').style.display === 'block';
+      document.getElementById('previewPlaceholder').style.display = (!showLocal && !hasImg1) ? 'block' : 'none';
+      scaleStageOverlays();
+    }
+
     function togglePreview() {
       previewOn = !previewOn;
       document.getElementById('previewToggleBtn').textContent = previewOn ? 'Preview: ON' : 'Preview: OFF';
@@ -789,18 +804,13 @@
       else {
         document.getElementById('previewImg1').style.display = 'none';
         document.getElementById('previewImg2').style.display = 'none';
-        document.getElementById('previewPlaceholder').style.display = stageOverlayOn ? 'none' : 'block';
       }
+      syncStageOverlayVisibility();
     }
 
     function toggleStageOverlay() {
       stageOverlayOn = !stageOverlayOn;
-      document.getElementById('overlayToggleBtn').textContent = stageOverlayOn ? 'Overlay: ON' : 'Overlay: OFF';
-      document.getElementById('stageOv16').style.display = stageOverlayOn ? 'block' : 'none';
-      document.getElementById('stageOv9').style.display = stageOverlayOn ? 'block' : 'none';
-      const hasImg1 = document.getElementById('previewImg1').style.display === 'block';
-      document.getElementById('previewPlaceholder').style.display = (!stageOverlayOn && !hasImg1) ? 'block' : 'none';
-      scaleStageOverlays();
+      syncStageOverlayVisibility();
     }
     function popOutOverlay() {
       window.open(`/overlay?layout=${dualOutput ? '9x16' : '16x9'}`, 'LiveGoblinHUD', 'width=480,height=640');
@@ -907,7 +917,8 @@
     }
 
     async function pollPreview() {
-      if (!obsConnected || !previewOn || document.hidden) return;
+      const studioActive = document.getElementById('view-studio')?.classList.contains('active');
+      if (!obsConnected || !previewOn || document.hidden || !studioActive) return;
       try {
         const data1 = await (await fetch('/api/obs/preview')).json();
         const img1 = document.getElementById('previewImg1');
@@ -990,7 +1001,9 @@
     function renderObs(obs) {
       obsConnected = Boolean(obs.connected);
       obsStreaming = Boolean(obs.streaming);
+      obsHasOverlaySource = (obs.sources || []).some((s) => /overlay/i.test(s.sourceName || ''));
       studioMode = Boolean(obs.studioMode);
+      syncStageOverlayVisibility();
       document.getElementById('studioSwitch').classList.toggle('on', studioMode);
       document.getElementById('studioTransBtn').style.display = studioMode ? 'inline-block' : 'none';
       const vsSel = document.getElementById('verticalSceneSelect');

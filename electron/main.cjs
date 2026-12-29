@@ -91,6 +91,7 @@ function createWindow(ready) {
     height: 860,
     backgroundColor: '#090d12',
     autoHideMenuBar: true,
+    icon: path.join(app.getAppPath(), 'assets', 'icon.png'),
     title: 'LiveGoblin — Broadcast Studio',
     webPreferences: {
       contextIsolation: true,
