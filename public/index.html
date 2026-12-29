@@ -464,8 +464,8 @@
           <div id="destList" style="display:flex;flex-direction:column;gap:6px"></div>
           <label style="margin-top:4px">Streaming Engine
             <select id="multiEngineMode">
-              <option value="standalone">Built-In Standalone (DXGI GPU + NVENC, No OBS)</option>
-              <option value="obs">OBS Studio Backend (Scenes &amp; Overlays)</option>
+              <option value="obs">Built-In OBS Engine (Default — Scenes, Cam, Overlays &amp; 9:16)</option>
+              <option value="standalone">Ultra-Light Direct GPU (Optional — Raw Screen, No Overlays)</option>
             </select>
           </label>
           <div class="row">
@@ -557,8 +557,8 @@
           <h3 style="margin:0">Streaming Engine &amp; Auto-Optimizer</h3>
           <div class="row">
             <div class="seg" title="Active Streaming Engine">
-              <button id="engStandaloneBtn" class="active" onclick="setEngineMode('standalone')">Standalone (GPU)</button>
-              <button id="engObsBtn" onclick="setEngineMode('obs')">OBS Pro</button>
+              <button id="engObsBtn" class="active" onclick="setEngineMode('obs')">OBS Pro</button>
+              <button id="engStandaloneBtn" onclick="setEngineMode('standalone')">Standalone (GPU)</button>
             </div>
             <button class="btn-teal" onclick="closeSettings(); openWizard();">Auto-Optimize Wizard</button>
           </div>
@@ -705,7 +705,7 @@
     const chatFeed = document.getElementById('chatFeed');
     const miniList = document.getElementById('miniList');
     let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, previewOn = true, previewTimer = null, volDebounce = null;
-    let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, engineMode = 'standalone', verticalScene = 'Vertical Live (9:16)', mobileLayout = 'compact';
+    let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, engineMode = 'obs', verticalScene = 'Vertical Live (9:16)', mobileLayout = 'compact';
     let lastWizardData = null;
     const msgStore = new Map();
 
@@ -1139,7 +1139,7 @@
       renderDestinations(res.destinations);
     }
     async function startMultistream() {
-      const mode = document.getElementById('multiEngineMode')?.value || 'standalone';
+      const mode = document.getElementById('multiEngineMode')?.value || 'obs';
       if (mode === 'standalone') {
         const res = await post('/api/standalone/start', {
           resolution: document.getElementById('stRes').value,

@@ -105,7 +105,7 @@ function loadConfig() {
       autoRecordOnLive: false,
       dualOutput: false,
       gameMode: false,
-      engineMode: 'standalone',
+      engineMode: 'obs',
       wizardCompleted: false,
       verticalScene: 'Vertical Live (9:16)',
       mobileLayout: 'compact'
@@ -1133,7 +1133,7 @@ const server = http.createServer(async (req, res) => {
       }
       const maxPlatforms = Math.max(1, Math.min(4, Math.floor(uploadMbps / 6) || 1));
       const encoder = nvenc ? 'h264_nvenc' : 'libx264';
-      const engineMode = resolveObsPath() ? 'obs' : 'standalone';
+      const engineMode = 'obs';
       return sendJson(res, 200, {
         hardware: {
           cpuModel: (cpus[0]?.model || 'Unknown CPU').trim(),
