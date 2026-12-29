@@ -185,6 +185,7 @@ const state = {
     lastError: null
   },
   messages: [],
+  alerts: [],
   pinnedMessage: null,
   goal: { enabled: false, title: 'Follower Goal', current: 0, target: 100 },
   poll: { enabled: false, question: 'Do we clutch this?', opt1: 'Yes (Type 1)', opt2: 'No (Type 2)', votes1: 0, votes2: 0 },
@@ -300,6 +301,7 @@ function maskedState() {
   return {
     obs: state.obs,
     messages: state.messages.slice(-50),
+    alerts: state.alerts.slice(-30),
     pinnedMessage: state.pinnedMessage,
     goal: state.goal,
     poll: state.poll,
@@ -334,6 +336,23 @@ function broadcast(event, payload) {
   for (const client of wss.clients) {
     if (client.readyState === 1) client.send(msg);
   }
+}
+
+const ALERT_EVENT_RE = /^(follow|sub|subscribe|like|gift|donation|raid|bits)$/i;
+
+function pushAlert({ type = 'alert', platform = 'stream', user = 'Viewer', detail = '' }) {
+  const entry = {
+    id: `al-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    ts: Date.now(),
+    type: String(type).toLowerCase(),
+    platform: String(platform).toLowerCase(),
+    user: String(user || 'Viewer').slice(0, 40),
+    detail: String(detail || '').trim().slice(0, 180)
+  };
+  state.alerts.push(entry);
+  if (state.alerts.length > 50) state.alerts.shift();
+  broadcast('stream_alert', entry);
+  return entry;
 }
 
 function pushMessage({ platform = 'system', user = 'Viewer', text = '', isAI = false, persona = null }) {
@@ -1459,6 +1478,11 @@ const server = http.createServer(async (req, res) => {
       const platform = body.platform || body.type || 'chat';
       const user = body.user || body.chatname || 'Viewer';
       const text = body.text || body.chatmessage || '';
+      const eventType = String(body.event || body.eventType || '').trim();
+      if (ALERT_EVENT_RE.test(eventType)) {
+        const alert = pushAlert({ type: eventType, platform, user, detail: text || eventType });
+        return sendJson(res, 200, { ok: true, alert });
+      }
       const entry = pushMessage({ platform, user, text, isAI: Boolean(body.isAI) });
       return sendJson(res, 200, { ok: true, message: entry });
     }
@@ -1522,6 +1546,8 @@ const server = http.createServer(async (req, res) => {
       broadcast('goal_state', state.goal);
       broadcast('poll_state', state.poll);
       broadcast('pinned_message', state.pinnedMessage);
+      pushAlert({ type: 'sub', platform: 'youtube', user: 'CeeDog100', detail: 'subscribed' });
+      pushAlert({ type: 'follow', platform: 'tiktok', user: 'Alex', detail: 'followed & liked' });
       return sendJson(res, 200, { ok: true, viewerMsg, aiMsg, goal: state.goal, poll: state.poll });
     }
     if (req.method === 'POST' && url.pathname === '/api/ai/speech') {
@@ -1618,7 +1644,15 @@ const server = http.createServer(async (req, res) => {
           try {
             const msg = JSON.parse(raw.toString());
             const text = msg.chatmessage || msg.text || '';
-            if (text) {
+            const evType = String(msg.event || msg.donation ? 'donation' : (msg.type || '')).trim();
+            if (ALERT_EVENT_RE.test(evType) || msg.hasDonation) {
+              pushAlert({
+                type: msg.hasDonation ? 'gift' : evType,
+                platform: msg.type || msg.platform || 'stream',
+                user: msg.chatname || msg.user || 'Viewer',
+                detail: msg.hasDonation || text || evType
+              });
+            } else if (text) {
               pushMessage({
                 platform: msg.type || msg.platform || 'chat',
                 user: msg.chatname || msg.user || 'Viewer',

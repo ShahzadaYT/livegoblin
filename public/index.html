@@ -221,7 +221,7 @@
               <span>Mini Feed</span>
               <span style="font-size:11px;font-weight:400" id="miniCount">0 events</span>
             </div>
-            <div id="miniList" class="mini-list"><div class="mini-item">Waiting for viewer or AI Crew activity...</div></div>
+            <div id="miniList" class="mini-list"><div class="mini-item">Waiting for follows, subs, likes, or featured alerts...</div></div>
           </section>
 
           <!-- 3-Column Bottom Dock -->
@@ -934,15 +934,22 @@
       chatFeed.appendChild(div);
       requestAnimationFrame(() => { chatFeed.scrollTop = chatFeed.scrollHeight; });
 
+      if (m.isAI) { playChime(); speakAi(m); }
+    }
+
+    let alertCount = 0;
+    function appendAlert(a) {
+      if (!a) return;
       if (miniList.firstElementChild?.textContent.startsWith('Waiting for')) miniList.innerHTML = '';
       const mini = document.createElement('div');
       mini.className = 'mini-item';
-      mini.innerHTML = `<span class="badge ${bClass}">${escapeHtml(label)}</span><strong>${escapeHtml(m.user)}:</strong> ${escapeHtml(m.text)}`;
+      const tag = String(a.type || 'alert').toUpperCase();
+      const bClass = a.type === 'featured' ? 'b-ai' : `b-${a.platform || 'twitch'}`;
+      mini.innerHTML = `<span class="badge ${bClass}">${escapeHtml(tag)}</span><strong>${escapeHtml(a.user || 'Viewer')}</strong> ${escapeHtml(a.detail || '')}`;
       miniList.prepend(mini);
       while (miniList.children.length > 20) miniList.removeChild(miniList.lastChild);
-      document.getElementById('miniCount').textContent = `${msgStore.size} events`;
-
-      if (m.isAI) { playChime(); speakAi(m); }
+      alertCount += 1;
+      document.getElementById('miniCount').textContent = `${alertCount} alerts`;
     }
 
     function renderObs(obs) {
@@ -1491,8 +1498,12 @@
         renderPrefs(payload.preferences || {});
         renderOverlayTheme(payload.overlayTheme);
         document.getElementById('clearPinBtn').style.display = payload.pinnedMessage ? 'inline-block' : 'none';
-        chatFeed.innerHTML = ''; miniList.innerHTML = '';
+        chatFeed.innerHTML = '';
+        miniList.innerHTML = '<div class="mini-item">Waiting for follows, subs, likes, or featured alerts...</div>';
+        alertCount = 0;
+        document.getElementById('miniCount').textContent = '0 alerts';
         payload.messages.forEach(appendMessage);
+        (payload.alerts || []).forEach(appendAlert);
       } else if (event === 'obs_state') renderObs(payload);
       else if (event === 'obs_stats') renderObsStats(payload);
       else if (event === 'ai_config') renderAi(payload);
@@ -1510,15 +1521,11 @@
       else if (event === 'setup_state') renderSetupState(payload);
       else if (event === 'preferences') renderPrefs(payload);
       else if (event === 'chat_message') appendMessage(payload);
+      else if (event === 'stream_alert') appendAlert(payload);
       else if (event === 'pinned_message') {
         document.getElementById('clearPinBtn').style.display = payload ? 'inline-block' : 'none';
         if (payload) {
-          if (miniList.firstElementChild?.textContent.startsWith('Waiting for')) miniList.innerHTML = '';
-          const feat = document.createElement('div');
-          feat.className = 'mini-item';
-          feat.innerHTML = `<span class="badge b-ai">FEATURED</span><strong>${escapeHtml(payload.user)}:</strong> ${escapeHtml(payload.text)}`;
-          miniList.prepend(feat);
-          while (miniList.children.length > 20) miniList.removeChild(miniList.lastChild);
+          appendAlert({ type: 'featured', platform: payload.platform || 'ai', user: payload.user, detail: payload.text });
         }
       }
     };
