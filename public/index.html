@@ -56,7 +56,7 @@
     .preview-frame.r16x9 { aspect-ratio: 16 / 9; }
     .preview-frame.r9x16 { aspect-ratio: 9 / 16; }
     .preview-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
-    .stage-overlay-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: none; pointer-events: none; z-index: 3; background: transparent; }
+    .stage-overlay-frame { position: absolute; top: 0; left: 0; border: none; pointer-events: none; z-index: 3; background: transparent; transform-origin: top left; }
     .placeholder { text-align: center; padding: 16px; color: var(--muted); max-width: 360px; }
     .placeholder h3 { margin: 0 0 6px; color: var(--text); font-size: 14px; }
 
@@ -192,19 +192,19 @@
                 <div class="canvas-tag"><span>PC · 16:9</span></div>
                 <div id="previewFrame1" class="preview-frame r16x9" style="height:calc(100% - 22px)">
                   <img id="previewImg1" style="display:none" alt="Live Preview" />
-                  <div id="previewPlaceholder" class="placeholder">
+                  <div id="previewPlaceholder" class="placeholder" style="display:none">
                     <h3 id="phTitle">Built-In GPU Engine Ready</h3>
-                    <p id="phBody">DXGI Desktop Duplication + NVENC is active. Add destinations in <strong>Multistream</strong> and click <strong>Go Live</strong>.</p>
+                    <p id="phBody">DXGI Desktop Duplication + NVENC is active.</p>
                   </div>
-                  <iframe id="stageOv16" class="stage-overlay-frame" src="/overlay?layout=16x9"></iframe>
+                  <iframe id="stageOv16" class="stage-overlay-frame" style="width:1920px;height:1080px" src="/overlay?layout=16x9"></iframe>
                 </div>
               </div>
               <div id="mobilePane" class="canvas-pane" style="display:none">
                 <div class="canvas-tag"><span>Mobile · 9:16</span></div>
                 <div id="previewFrame2" class="preview-frame r9x16" style="height:calc(100% - 22px)">
                   <img id="previewImg2" style="display:none" alt="9:16 Preview" />
-                  <span id="dualPlaceholder" style="color:var(--muted);font-size:12px;padding:12px;text-align:center">Vertical 9:16 Feed</span>
-                  <iframe id="stageOv9" class="stage-overlay-frame" src="/overlay?layout=9x16"></iframe>
+                  <span id="dualPlaceholder" style="display:none;color:var(--muted);font-size:12px;padding:12px;text-align:center">Vertical 9:16 Feed</span>
+                  <iframe id="stageOv9" class="stage-overlay-frame" style="width:1080px;height:1920px" src="/overlay?layout=9x16"></iframe>
                 </div>
               </div>
             </div>
@@ -704,11 +704,29 @@
     }
 
     let stageOverlayOn = true;
+    function scaleStageOverlays() {
+      const f1 = document.getElementById('previewFrame1');
+      const ov16 = document.getElementById('stageOv16');
+      if (f1 && ov16 && f1.clientWidth > 0) {
+        ov16.style.transform = `scale(${f1.clientWidth / 1920})`;
+      }
+      const f2 = document.getElementById('previewFrame2');
+      const ov9 = document.getElementById('stageOv9');
+      if (f2 && ov9 && f2.clientWidth > 0) {
+        ov9.style.transform = `scale(${f2.clientWidth / 1080})`;
+      }
+    }
+    window.addEventListener('resize', scaleStageOverlays);
+    setTimeout(scaleStageOverlays, 50);
+
     function toggleStageOverlay() {
       stageOverlayOn = !stageOverlayOn;
       document.getElementById('overlayToggleBtn').textContent = stageOverlayOn ? 'Overlay: ON' : 'Overlay: OFF';
       document.getElementById('stageOv16').style.display = stageOverlayOn ? 'block' : 'none';
       document.getElementById('stageOv9').style.display = stageOverlayOn ? 'block' : 'none';
+      const hasImg1 = document.getElementById('previewImg1').style.display === 'block';
+      document.getElementById('previewPlaceholder').style.display = (!stageOverlayOn && !hasImg1) ? 'block' : 'none';
+      scaleStageOverlays();
     }
     function popOutOverlay() {
       window.open(`/overlay?layout=${dualOutput ? '9x16' : '16x9'}`, 'LiveGoblinHUD', 'width=480,height=640');
@@ -727,6 +745,7 @@
       if (engSel) engSel.value = engineMode;
       document.getElementById('mobilePane').style.display = dualOutput ? 'flex' : 'none';
       document.getElementById('dualControls').style.display = dualOutput ? 'flex' : 'none';
+      setTimeout(scaleStageOverlays, 30);
       const pill = document.getElementById('stageEnginePill');
       const phTitle = document.getElementById('phTitle');
       const phBody = document.getElementById('phBody');

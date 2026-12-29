@@ -42,29 +42,31 @@
     .poll-row { font-size: 12px; margin-top: 5px; }
     .poll-lbl { display: flex; justify-content: space-between; margin-bottom: 3px; }
 
-    .wrap { position: fixed; display: flex; flex-direction: column; gap: 8px; pointer-events: none; transform: scale(var(--ov-scale)); }
-    .wrap.layout-16x9.pos-bottom-left { left: 24px; bottom: 24px; width: 420px; transform-origin: bottom left; }
-    .wrap.layout-16x9.pos-bottom-right { right: 24px; bottom: 24px; width: 420px; transform-origin: bottom right; }
-    .wrap.layout-16x9.pos-top-left { left: 24px; top: 64px; width: 420px; transform-origin: top left; }
-    .wrap.layout-9x16.mobile-compact { left: 16px; right: 86px; bottom: 140px; }
-    .wrap.layout-9x16.mobile-split { left: 18px; right: 18px; top: 44%; bottom: auto; }
-    .wrap.layout-9x16.mobile-full { left: 16px; right: 16px; bottom: 18px; }
-    body.layout-9x16 .top-widgets { left: 16px; right: 16px; top: 64px; width: auto; }
+    .wrap { position: fixed; display: flex; flex-direction: column; gap: 10px; pointer-events: none; transform: scale(var(--ov-scale)); }
+    .wrap.layout-16x9.pos-bottom-left { left: 32px; bottom: 32px; width: 460px; transform-origin: bottom left; }
+    .wrap.layout-16x9.pos-bottom-right { right: 32px; bottom: 32px; width: 460px; transform-origin: bottom right; }
+    .wrap.layout-16x9.pos-top-left { left: 32px; top: 76px; width: 460px; transform-origin: top left; }
+    .wrap.layout-9x16.mobile-compact { left: 36px; right: 160px; bottom: 160px; }
+    .wrap.layout-9x16.mobile-split { left: 36px; right: 36px; top: 48%; bottom: auto; }
+    .wrap.layout-9x16.mobile-full { left: 36px; right: 36px; bottom: 48px; }
+    body.layout-9x16 .live-badge { top: 42px; left: 36px; }
+    body.layout-9x16 .top-widgets { left: 36px; right: 36px; top: 106px; width: auto; }
+    body.layout-9x16 .pinned { left: 36px; right: 36px; bottom: 540px; width: auto; max-width: none; }
     body.game-mode .goal-pill, body.game-mode .poll-card, body.game-mode .card, body.game-mode .pinned, body.game-mode .live-badge {
       backdrop-filter: none;
       background: rgba(11, 15, 23, 0.94);
     }
 
     .card {
-      border-radius: 12px; padding: 10px 14px; font-size: var(--font-size); line-height: 1.35;
+      border-radius: 12px; padding: 11px 15px; font-size: var(--font-size); line-height: 1.35;
       animation: slideIn 0.25s cubic-bezier(0.22, 1, 0.36, 1); transition: opacity 0.4s ease;
     }
     .card.ai { border-left: 4px solid var(--accent); }
     .pinned {
-      position: fixed; left: 50%; bottom: 32px; transform: translateX(-50%);
-      max-width: 680px; width: calc(100% - 48px);
+      position: fixed; right: 32px; bottom: 32px; left: auto; transform: none;
+      width: 480px; max-width: calc(100% - 64px);
       border-color: var(--accent); border-left: 5px solid var(--accent);
-      border-radius: 14px; padding: 14px 18px; font-size: calc(var(--font-size) + 3px); line-height: 1.35;
+      border-radius: 14px; padding: 14px 18px; font-size: calc(var(--font-size) + 2px); line-height: 1.35;
       display: none; pointer-events: none; animation: slideIn 0.25s cubic-bezier(0.22, 1, 0.36, 1);
     }
     .pinned-label { font-size: 10px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); margin-bottom: 4px; }
@@ -104,7 +106,7 @@
     const params = new URLSearchParams(location.search);
     const layout = params.get('layout') === '9x16' ? '9x16' : '16x9';
     let mobileLayout = params.get('mobileLayout') || 'compact';
-    const maxItems = Number(params.get('max') || 5);
+    const maxItems = Number(params.get('max') || 3);
     const fadeSec = Number(params.get('fade') ?? 25);
     let currentTheme = { theme: 'glass', accent: '#31c4a8', fontSize: 'md', opacity: 86, showChat: true, showLiveBadge: false, chatPos: 'bottom-left', scale: 100 };
     let isGameMode = false;
@@ -138,7 +140,7 @@
       if (!g || !g.enabled) { goalEl.style.display = 'none'; return; }
       const pct = Math.min(100, Math.round((g.current / Math.max(1, g.target)) * 100));
       goalEl.innerHTML = `
-        <div class="goal-head"><span>🎯 ${escapeHtml(g.title)}</span><span>${g.current} / ${g.target}</span></div>
+        <div class="goal-head"><span>${escapeHtml(g.title)}</span><span>${g.current} / ${g.target}</span></div>
         <div class="bar-bg"><div class="bar-fill" style="width:${pct}%"></div></div>
       `;
       goalEl.style.display = 'block';
@@ -150,7 +152,7 @@
       const p1 = Math.round((p.votes1 / total) * 100);
       const p2 = p.votes1 + p.votes2 === 0 ? 0 : 100 - p1;
       pollEl.innerHTML = `
-        <div class="poll-q">📊 ${escapeHtml(p.question)}</div>
+        <div class="poll-q">${escapeHtml(p.question)}</div>
         <div class="poll-row"><div class="poll-lbl"><span>1. ${escapeHtml(p.opt1)}</span><span>${p.votes1} (${p1}%)</span></div><div class="bar-bg"><div class="bar-fill" style="width:${p1}%"></div></div></div>
         <div class="poll-row"><div class="poll-lbl"><span>2. ${escapeHtml(p.opt2)}</span><span>${p.votes2} (${p2}%)</span></div><div class="bar-bg"><div class="bar-fill" style="width:${p2}%;background:#f59e0b"></div></div></div>
       `;
