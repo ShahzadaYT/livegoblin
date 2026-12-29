@@ -52,23 +52,18 @@
 
     .stage-card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
     .stage-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--panel-2); }
-    .canvas-wrap { flex: 1; display: flex; align-items: center; justify-content: center; background: #05070a; padding: 10px; min-height: 0; }
+    .canvas-wrap { flex: 1; display: flex; align-items: center; justify-content: center; gap: 16px; background: #05070a; padding: 10px 14px; min-height: 0; }
     .preview-frame { position: relative; background: #0c1118; border: 1px solid #1e293b; border-radius: 12px; overflow: hidden; display: grid; place-items: center; height: 100%; max-width: 100%; }
     .preview-frame.r16x9 { aspect-ratio: 16 / 9; }
     .preview-frame.r9x16 { aspect-ratio: 9 / 16; }
     .preview-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
     .cam-pip-guide {
-      position: absolute; top: 14px; right: 14px; width: 20%; aspect-ratio: 16 / 10;
+      position: absolute; top: 44%; right: 14px; width: 19%; aspect-ratio: 16 / 10;
       border: 1.5px dashed rgba(45, 212, 191, 0.35); border-radius: 10px;
       background: rgba(11, 15, 23, 0.45); display: grid; place-items: center;
       font-size: 10px; font-weight: 700; letter-spacing: .06em; color: rgba(148, 163, 184, 0.7);
       pointer-events: none; z-index: 2; text-transform: uppercase;
     }
-    .tiktok-card {
-      height: 270px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
-      display: none; flex-direction: column; overflow: hidden; flex-shrink: 0;
-    }
-    .tiktok-wrap { flex: 1; display: flex; align-items: center; justify-content: center; background: #05070a; padding: 8px; min-height: 0; }
     .stage-overlay-frame { position: absolute; top: 0; left: 0; border: none; pointer-events: none; z-index: 3; background: transparent; transform-origin: top left; }
     .placeholder { text-align: center; padding: 16px; color: var(--muted); max-width: 360px; }
     .placeholder h3 { margin: 0 0 6px; color: var(--text); font-size: 14px; }
@@ -187,6 +182,15 @@
                 <button class="mini-btn" onclick="popOutOverlay()" title="Open Overlay HUD in a separate window">Pop-Out HUD</button>
                 <button id="studioTransBtn" class="mini-btn" style="display:none" onclick="post('/api/obs/studio-transition')">Transition →</button>
               </div>
+              <div class="row" id="dualControls" style="display:none">
+                <select id="verticalSceneSelect" title="Mobile 9:16 Scene" style="display:none;padding:3px 6px;font-size:11px" onchange="saveDualPrefs()"></select>
+                <select id="mobileLayoutSelect" title="Mobile 9:16 Overlay Safe Zone" style="padding:3px 6px;font-size:11px" onchange="saveDualPrefs()">
+                  <option value="compact">TikTok: Safe Compact</option>
+                  <option value="split">TikTok: Split Cam/Game</option>
+                  <option value="full">TikTok: Full</option>
+                </select>
+                <button class="mini-btn" onclick="setupDualScene()" title="Create 9:16 Scene in OBS">+ 9:16</button>
+              </div>
               <div class="row">
                 <span id="stageEnginePill" class="mini-btn" style="cursor:default;color:var(--teal);border-color:rgba(45,212,191,0.35)">Engine: Ready</span>
               </div>
@@ -200,6 +204,11 @@
                   <p id="phBody">DXGI Desktop Duplication + NVENC is active.</p>
                 </div>
                 <iframe id="stageOv16" class="stage-overlay-frame" style="width:1920px;height:1080px" src="/overlay?layout=16x9"></iframe>
+              </div>
+              <div id="previewFrame2" class="preview-frame r9x16" style="display:none">
+                <img id="previewImg2" style="display:none" alt="TikTok 9:16 Preview" />
+                <span id="dualPlaceholder" style="display:none;color:var(--muted);font-size:11px;padding:8px;text-align:center">TikTok 9:16</span>
+                <iframe id="stageOv9" class="stage-overlay-frame" style="width:1080px;height:1920px" src="/overlay?layout=9x16"></iframe>
               </div>
             </div>
           </section>
@@ -251,30 +260,8 @@
           </section>
         </div>
 
-        <!-- Right Column: Top TikTok View (9:16) + Bottom Main Chat Box -->
+        <!-- Right Column: Full-Height Main Chat + AI Crew -->
         <div class="right-col">
-          <section id="tiktokCard" class="tiktok-card">
-            <div class="dock-head">
-              <span>TikTok View (9:16)</span>
-              <div class="row" style="gap:4px">
-                <select id="verticalSceneSelect" title="Mobile 9:16 Scene" style="display:none;padding:2px 4px;font-size:11px" onchange="saveDualPrefs()"></select>
-                <select id="mobileLayoutSelect" title="Mobile 9:16 Overlay Safe Zone" style="padding:2px 4px;font-size:11px" onchange="saveDualPrefs()">
-                  <option value="compact">Safe Compact</option>
-                  <option value="split">Split Cam/Game</option>
-                  <option value="full">Full</option>
-                </select>
-                <button class="mini-btn" onclick="setupDualScene()" title="Create 9:16 Scene in OBS">+ 9:16</button>
-              </div>
-            </div>
-            <div class="tiktok-wrap">
-              <div id="previewFrame2" class="preview-frame r9x16">
-                <img id="previewImg2" style="display:none" alt="TikTok 9:16 Preview" />
-                <span id="dualPlaceholder" style="display:none;color:var(--muted);font-size:11px;padding:8px;text-align:center">TikTok 9:16</span>
-                <iframe id="stageOv9" class="stage-overlay-frame" style="width:1080px;height:1920px" src="/overlay?layout=9x16"></iframe>
-              </div>
-            </div>
-          </section>
-
           <aside class="chat-dock">
             <div class="dock-head">
               <span>Main Chat + AI Crew</span>
@@ -761,7 +748,8 @@
       document.getElementById('engObsBtn').classList.toggle('active', engineMode === 'obs');
       const engSel = document.getElementById('multiEngineMode');
       if (engSel) engSel.value = engineMode;
-      document.getElementById('tiktokCard').style.display = dualOutput ? 'flex' : 'none';
+      document.getElementById('previewFrame2').style.display = dualOutput ? 'grid' : 'none';
+      document.getElementById('dualControls').style.display = dualOutput ? 'flex' : 'none';
       setTimeout(scaleStageOverlays, 30);
       const pill = document.getElementById('stageEnginePill');
       const phTitle = document.getElementById('phTitle');
