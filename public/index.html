@@ -531,6 +531,7 @@
       <div class="row" style="gap:16px">
         <span class="row" style="gap:6px"><span id="obsDot" class="dot ok"></span><strong id="obsStatusText">Engine Ready</strong></span>
         <span class="stat">FPS: <strong id="statFps">0</strong></span>
+        <span class="stat">Render: <strong id="statFrameMs">0 ms</strong></span>
         <span class="stat">CPU: <strong id="statCpu">0%</strong></span>
         <span class="stat">Skipped: <strong id="statSkip">0</strong></span>
       </div>
@@ -986,6 +987,7 @@
       }
       applyDualUi();
       document.getElementById('statFps').textContent = obs.fps || 0;
+      document.getElementById('statFrameMs').textContent = `${obs.frameTimeMs || 0} ms`;
       document.getElementById('statCpu').textContent = `${obs.cpuUsage || 0}%`;
       document.getElementById('statSkip').textContent = obs.skippedFrames || 0;
 
@@ -1027,9 +1029,12 @@
           scenesBox.appendChild(row);
         });
       } else {
+        const needsAuth = /auth/i.test(obs.lastError || '');
         scenesBox.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:6px">
             <span style="color:var(--muted);font-size:11px">Built-in OBS engine is on standby.</span>
+            ${obs.lastError ? `<span style="color:#f87171;font-size:11px">${escapeHtml(String(obs.lastError).slice(0, 120))}</span>` : ''}
+            ${needsAuth ? `<div class="row" style="gap:6px"><input id="inlineObsPass" type="password" placeholder="OBS WebSocket Password" style="flex:1;padding:4px 6px;font-size:11px" /><button class="btn-teal" style="padding:4px 8px;font-size:11px" onclick="connectObsInline()">Connect</button></div>` : ''}
             <div class="row" style="gap:6px">
               <button class="btn-teal" style="padding:4px 8px;font-size:11px" onclick="launchObs()">Start Built-In Engine</button>
               <button class="mini-btn" onclick="connectObs()">Reconnect</button>
@@ -1085,6 +1090,11 @@
       } else {
         renderDetectedMixer();
       }
+    }
+
+    async function connectObsInline() {
+      const pw = document.getElementById('inlineObsPass')?.value || '';
+      renderObs(await post('/api/obs/connect', { password: pw }));
     }
 
     let detectedDevices = { monitors: [], videoDevices: [], audioDevices: [], windows: [] };
@@ -1325,6 +1335,7 @@
       if (!s) return;
       obsStreaming = Boolean(s.streaming);
       document.getElementById('statFps').textContent = s.fps || 0;
+      document.getElementById('statFrameMs').textContent = `${s.frameTimeMs || 0} ms`;
       document.getElementById('statCpu').textContent = `${s.cpuUsage || 0}%`;
       document.getElementById('statSkip').textContent = s.skippedFrames || 0;
       const btnStream = document.getElementById('btnStream');

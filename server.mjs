@@ -36,6 +36,12 @@ function ensureObsWebSocketConfig(obsExePath) {
         JSON.stringify({ alerts_enabled: false, auth_required: false, server_enabled: true, server_port: 4455 }, null, 2),
         'utf8'
       );
+    } else {
+      const existing = JSON.parse(fs.readFileSync(wsCfgPath, 'utf8'));
+      if (existing.server_enabled !== true) {
+        existing.server_enabled = true;
+        fs.writeFileSync(wsCfgPath, JSON.stringify(existing, null, 2), 'utf8');
+      }
     }
   } catch {}
 }
@@ -521,7 +527,8 @@ async function refreshObsStats() {
     const fps = Math.round(stats.activeFps || 0);
     const cpuUsage = Number((stats.cpuUsage || 0).toFixed(1));
     const skippedFrames = Number(stats.renderSkippedFrames || 0);
-    const sig = `${fps}|${cpuUsage}|${skippedFrames}|${streaming}|${recording}`;
+    const frameTimeMs = Number((stats.averageFrameRenderTime || 0).toFixed(2));
+    const sig = `${fps}|${cpuUsage}|${skippedFrames}|${frameTimeMs}|${streaming}|${recording}`;
     if (sig === lastStatsSig) return;
     lastStatsSig = sig;
     state.obs.streaming = streaming;
@@ -529,7 +536,8 @@ async function refreshObsStats() {
     state.obs.fps = fps;
     state.obs.cpuUsage = cpuUsage;
     state.obs.skippedFrames = skippedFrames;
-    broadcast('obs_stats', { fps, cpuUsage, skippedFrames, streaming, recording });
+    state.obs.frameTimeMs = frameTimeMs;
+    broadcast('obs_stats', { fps, cpuUsage, skippedFrames, frameTimeMs, streaming, recording });
   } catch {}
 }
 
@@ -614,7 +622,7 @@ async function ensureEngineReady() {
     }
     if (!obsExe) return;
     ensureObsWebSocketConfig(obsExe);
-    const child = spawn(obsExe, ['--minimize-to-tray'], {
+    const child = spawn(obsExe, ['--minimize-to-tray', '--disable-shutdown-check'], {
       cwd: path.dirname(obsExe),
       detached: true,
       stdio: 'ignore'
@@ -642,7 +650,7 @@ async function launchObsBackend() {
   }
   ensureObsWebSocketConfig(obsExe);
   try {
-    const child = spawn(obsExe, ['--minimize-to-tray'], {
+    const child = spawn(obsExe, ['--minimize-to-tray', '--disable-shutdown-check'], {
       cwd: path.dirname(obsExe),
       detached: true,
       stdio: 'ignore'
@@ -1433,6 +1441,33 @@ const server = http.createServer(async (req, res) => {
       } catch {
         return sendJson(res, 200, { imageData: null });
       }
+    }
+    if (req.method === 'GET' && url.pathname === '/api/obs/diagnostics') {
+      let previewLatencyMs = null;
+      if (state.obs.connected && state.obs.currentScene) {
+        const t0 = Date.now();
+        try {
+          await obs.call('GetSourceScreenshot', {
+            sourceName: state.obs.currentScene,
+            imageFormat: 'jpeg',
+            imageWidth: 854,
+            imageCompressionQuality: 60
+          });
+          previewLatencyMs = Date.now() - t0;
+        } catch {}
+      }
+      return sendJson(res, 200, {
+        connected: state.obs.connected,
+        fps: state.obs.fps || 0,
+        frameTimeMs: state.obs.frameTimeMs || 0,
+        cpuUsage: state.obs.cpuUsage || 0,
+        skippedFrames: state.obs.skippedFrames || 0,
+        currentScene: state.obs.currentScene,
+        scenesCount: (state.obs.scenes || []).length,
+        sourcesCount: (state.obs.sources || []).length,
+        audioInputsCount: (state.obs.audioInputs || []).length,
+        previewLatencyMs
+      });
     }
     if (req.method === 'POST' && url.pathname === '/api/obs/dual/setup') {
       if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
