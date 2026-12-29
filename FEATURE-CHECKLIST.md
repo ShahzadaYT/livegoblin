@@ -8,7 +8,7 @@ Comparison against **Streamlabs Desktop 1.21.9**, **OBS Studio 33.0.3**, and **T
 
 | Feature | Streamlabs / OBS / TikTok | Stream Hub Status |
 |---|---|---|
-| **Quiet OBS Engine** | Streamlabs bundles `obs-studio-node` (988 MB) | **Done** — Launches & controls standalone OBS 33.0.3 over WebSocket v5 (`Launch OBS Backend` / `Connect OBS`) |
+| **Quiet OBS Engine** | Streamlabs bundles `obs-studio-node` (988 MB) | **Done** — Path A: Built-in DXGI GPU `ddagrab` + `h264_nvenc` + DirectShow audio (no OBS needed); Path B: 1-click Portable OBS Runtime (`setup-runtime.mjs`) with auto-WebSocket v5 |
 | **Dual-Output Preview (16:9 + 9:16)** | Streamlabs Dual Output toggle; TikTok Studio View | **Done** — `16:9`, `9:16`, and **`Dual` side-by-side** live preview |
 | **Mini Event Feed** | Streamlabs `Mini Feed` strip | **Done** — Compact live activity strip above the bottom dock |
 | **Scenes + Transitions** | OBS/Streamlabs Scenes + Fade duration | **Done** — Switch scenes, **`+ Add Scene`**, **`✨ Starter` 1-click wizard** (`Starting Soon`, `Live Scene`, `Be Right Back`, `Ending Soon`), and Transition selector |

@@ -462,10 +462,25 @@
           <div id="destList" style="display:flex;flex-direction:column;gap:6px"></div>
           <label style="margin-top:4px">Streaming Engine
             <select id="multiEngineMode">
-              <option value="standalone">Built-In Standalone (No OBS Required)</option>
+              <option value="standalone">Built-In Standalone (DXGI GPU + NVENC, No OBS)</option>
               <option value="obs">OBS Studio Backend (Scenes &amp; Overlays)</option>
             </select>
           </label>
+          <div class="row">
+            <label style="flex:1">Resolution
+              <select id="stRes">
+                <option value="1920x1080">1920x1080 (1080p)</option>
+                <option value="2560x1440">2560x1440 (1440p)</option>
+                <option value="1280x720">1280x720 (720p)</option>
+              </select>
+            </label>
+            <label style="width:88px">FPS
+              <select id="stFps"><option value="60">60 FPS</option><option value="30">30 FPS</option></select>
+            </label>
+            <label style="flex:1">Audio Input (DirectShow)
+              <select id="stAudio"><option value="">Silent Fallback</option></select>
+            </label>
+          </div>
           <div class="row" style="justify-content:space-between;margin-top:4px">
             <span id="bwEstimate" style="font-size:11px;color:var(--muted)">0 enabled (~0 Mbps upload)</span>
             <div class="row">
@@ -541,6 +556,9 @@
             <input id="prefAutoRecord" type="checkbox" /> Automatically record when streaming starts
           </label>
           <button onclick="savePrefs()">Save General Preferences</button>
+          <h3 style="margin:8px 0 0">Portable OBS Runtime (Zero-Touch Install)</h3>
+          <div id="runtimeStatusBox" class="msg" style="font-size:12px;color:var(--muted)">Checking runtime...</div>
+          <button onclick="installPortableObs()">1-Click Install Portable OBS Runtime</button>
           <h3 style="margin:8px 0 0">Backend Health Diagnostics</h3>
           <div id="healthBox" class="msg" style="font-size:12px;color:var(--muted)">Loading health...</div>
         </div>
@@ -954,7 +972,12 @@
     async function startMultistream() {
       const mode = document.getElementById('multiEngineMode')?.value || 'standalone';
       if (mode === 'standalone') {
-        const res = await post('/api/standalone/start', { resolution: '1920x1080', fps: 60, encoder: 'h264_nvenc' });
+        const res = await post('/api/standalone/start', {
+          resolution: document.getElementById('stRes').value,
+          fps: Number(document.getElementById('stFps').value),
+          encoder: 'h264_nvenc',
+          audioDevice: document.getElementById('stAudio').value
+        });
         if (res.error) return alert(res.error);
         renderStandalone(res);
       } else {
@@ -963,6 +986,23 @@
         renderMultistream(res);
       }
     }
+    async function installPortableObs() {
+      const rt = await post('/api/runtime/install-obs');
+      document.getElementById('runtimeStatusBox').textContent = `${rt.status}: ${rt.message}`;
+    }
+    async function loadStandaloneAudio() {
+      try {
+        const res = await (await fetch('/api/standalone/audio-devices')).json();
+        const sel = document.getElementById('stAudio');
+        sel.innerHTML = '<option value="">Silent Fallback</option>';
+        (res.devices || []).forEach((name) => {
+          const opt = document.createElement('option');
+          opt.value = name; opt.textContent = name;
+          sel.appendChild(opt);
+        });
+      } catch {}
+    }
+    loadStandaloneAudio();
     async function stopMultistream() {
       renderStandalone(await post('/api/standalone/stop'));
       renderMultistream(await post('/api/multistream/stop'));
@@ -1032,12 +1072,15 @@
     }
     async function loadHealthAndDisplay() {
       try {
-        const [h, d] = await Promise.all([
+        const [h, d, rt] = await Promise.all([
           (await fetch('/api/health')).json(),
-          (await fetch('/api/system/display')).json()
+          (await fetch('/api/system/display')).json(),
+          (await fetch('/api/runtime/status')).json()
         ]);
         document.getElementById('healthBox').textContent =
-          `Backend OK · RAM: ${h.memoryMb} MB · OBS: ${h.obsConnected ? 'Connected' : 'Disconnected'} · Mic: ${h.micStatus} · SSN: ${h.ssnConnected ? 'Connected' : 'Disconnected'} · AI: ${h.aiProvider}`;
+          `Backend OK · RAM: ${h.memoryMb} MB · Engine: ${h.standaloneEngine} · OBS: ${h.obsConnected ? 'Connected' : 'Disconnected'} · Mic: ${h.micStatus} · AI: ${h.aiProvider}`;
+        document.getElementById('runtimeStatusBox').textContent =
+          `Portable OBS: ${rt.portableObsInstalled ? 'Installed' : 'Not installed'} · System OBS: ${rt.systemObsInstalled ? 'Installed' : 'Not installed'}${rt.message ? ` · ${rt.message}` : ''}`;
         document.getElementById('displayDetectedInfo').textContent = `Detected Primary Monitor: ${d.width}x${d.height}`;
         const baseOpt = `${d.width}x${d.height}`;
         const sel = document.getElementById('vidBase');
@@ -1223,6 +1266,10 @@
       else if (event === 'destinations') renderDestinations(payload);
       else if (event === 'multistream_state') renderMultistream(payload);
       else if (event === 'standalone_state') renderStandalone(payload);
+      else if (event === 'runtime_state') {
+        const el = document.getElementById('runtimeStatusBox');
+        if (el) el.textContent = `${payload.status}: ${payload.message}`;
+      }
       else if (event === 'mic_state') renderMic(payload);
       else if (event === 'ssn_state') renderSsn(payload);
       else if (event === 'preferences') renderPrefs(payload);

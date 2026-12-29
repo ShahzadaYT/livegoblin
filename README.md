@@ -48,9 +48,9 @@
 
 ## Architecture
 
-LiveGoblin runs as a single local workstation (`127.0.0.1:8787`) with two streaming engines:
-1. **Built-In Standalone Engine (No OBS Required):** Captures your desktop with hardware NVENC (or `libx264`) and fans out to multiple RTMP targets simultaneously via FFmpeg `-f tee`.
-2. **Optional OBS Studio Pro Mode:** Connects to OBS WebSocket v5 for multi-layer scenes, browser overlays, and **OBS Virtual Camera → TikTok LIVE Studio**.
+LiveGoblin runs as a single local workstation (`127.0.0.1:8787`) with two pro streaming engines:
+1. **Path A — Built-In Standalone Engine (DXGI GPU `ddagrab` + NVENC, No OBS Required):** Zero-copy Windows Desktop Duplication straight to hardware `h264_nvenc` + live DirectShow audio + multi-RTMP `-f tee` fan-out.
+2. **Path B — Zero-Touch Portable OBS Runtime (Full Scenes & Overlays):** 1-click portable OBS runtime (`node setup-runtime.mjs` or **Settings → Install Portable OBS Runtime**) with WebSocket v5 pre-configured—no separate OBS install or setup menus needed.
 
 ```mermaid
 flowchart LR

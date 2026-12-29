@@ -11,7 +11,31 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const CONFIG_PATH = path.join(__dirname, 'config.local.json');
 const PORT = Number(process.env.PORT || 8787);
-const OBS_EXE = 'C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe';
+const PORTABLE_OBS_EXE = path.join(__dirname, 'runtime', 'obs', 'bin', '64bit', 'obs64.exe');
+const SYSTEM_OBS_EXE = 'C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe';
+
+function resolveObsPath() {
+  if (fs.existsSync(PORTABLE_OBS_EXE)) return PORTABLE_OBS_EXE;
+  if (fs.existsSync(SYSTEM_OBS_EXE)) return SYSTEM_OBS_EXE;
+  return null;
+}
+
+function ensureObsWebSocketConfig(obsExePath) {
+  const isPortable = obsExePath && obsExePath.toLowerCase().startsWith(path.join(__dirname, 'runtime').toLowerCase());
+  const wsCfgPath = isPortable
+    ? path.join(__dirname, 'runtime', 'obs', 'config', 'obs-studio', 'plugin_config', 'obs-websocket', 'config.json')
+    : path.join(process.env.APPDATA || '', 'obs-studio', 'plugin_config', 'obs-websocket', 'config.json');
+  try {
+    if (!fs.existsSync(wsCfgPath)) {
+      fs.mkdirSync(path.dirname(wsCfgPath), { recursive: true });
+      fs.writeFileSync(
+        wsCfgPath,
+        JSON.stringify({ alerts_enabled: false, auth_required: false, server_enabled: true, server_port: 4455 }, null, 2),
+        'utf8'
+      );
+    }
+  } catch {}
+}
 
 const PERSONAS = {
   nova: {
@@ -133,7 +157,9 @@ const state = {
   obs: {
     connected: false,
     url: config.obsUrl,
-    obsInstalled: fs.existsSync(OBS_EXE),
+    obsInstalled: Boolean(resolveObsPath()),
+    portableObsInstalled: fs.existsSync(PORTABLE_OBS_EXE),
+    systemObsInstalled: fs.existsSync(SYSTEM_OBS_EXE),
     currentScene: null,
     scenes: [],
     sources: [],
@@ -180,7 +206,13 @@ const state = {
     resolution: '1920x1080',
     fps: 60,
     encoder: 'h264_nvenc',
+    audioDevice: '',
     lastError: null
+  },
+  runtime: {
+    installing: false,
+    status: fs.existsSync(PORTABLE_OBS_EXE) ? 'ready' : 'not_installed',
+    message: ''
   },
   lastSpeechAt: 0,
   lastRealChatAt: 0,
@@ -193,6 +225,7 @@ let micProc = null;
 let ssnWs = null;
 let relayProc = null;
 let standaloneProc = null;
+let runtimeProc = null;
 
 execFile('ffmpeg', ['-version'], { timeout: 3000 }, (err) => {
   state.multistream.ffmpegAvailable = !err;
@@ -255,6 +288,7 @@ function maskedState() {
     ssn: state.ssn,
     multistream: state.multistream,
     standalone: state.standalone,
+    runtime: state.runtime,
     destinations: maskDestinations(config.destinations),
     preferences: config.preferences,
     ai: {
@@ -482,13 +516,15 @@ async function connectObs(url, password) {
 }
 
 async function launchObsBackend() {
-  if (!fs.existsSync(OBS_EXE)) {
-    state.obs.lastError = `OBS not found at ${OBS_EXE}`;
+  const obsExe = resolveObsPath();
+  if (!obsExe) {
+    state.obs.lastError = 'No OBS runtime found. Click "1-Click Install Portable OBS Runtime" in Settings or install OBS Studio.';
     return { launched: false, obs: state.obs };
   }
+  ensureObsWebSocketConfig(obsExe);
   try {
-    const child = spawn(OBS_EXE, ['--minimize-to-tray'], {
-      cwd: path.dirname(OBS_EXE),
+    const child = spawn(obsExe, ['--minimize-to-tray'], {
+      cwd: path.dirname(obsExe),
       detached: true,
       stdio: 'ignore'
     });
@@ -698,7 +734,9 @@ const server = http.createServer(async (req, res) => {
         port: PORT,
         memoryMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
         uptimeSec: Math.round(process.uptime()),
-        obsInstalled: state.obs.obsInstalled,
+        obsInstalled: Boolean(resolveObsPath()),
+        portableObsInstalled: fs.existsSync(PORTABLE_OBS_EXE),
+        systemObsInstalled: fs.existsSync(SYSTEM_OBS_EXE),
         obsConnected: state.obs.connected,
         scenesCount: state.obs.scenes.length,
         sourcesCount: state.obs.sources.length,
@@ -708,10 +746,58 @@ const server = http.createServer(async (req, res) => {
         ssnConnected: state.ssn.connected,
         multistreamActive: state.multistream.active,
         standaloneActive: state.standalone.active,
+        standaloneEngine: 'ddagrab-nvenc',
         ffmpegAvailable: state.multistream.ffmpegAvailable,
         aiProvider: config.ai.provider,
         dualOutput: config.preferences.dualOutput,
         gameMode: Boolean(config.preferences.gameMode)
+      });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/runtime/status') {
+      return sendJson(res, 200, {
+        ...state.runtime,
+        portableObsInstalled: fs.existsSync(PORTABLE_OBS_EXE),
+        systemObsInstalled: fs.existsSync(SYSTEM_OBS_EXE)
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/runtime/install-obs') {
+      if (runtimeProc) return sendJson(res, 200, state.runtime);
+      state.runtime = { installing: true, status: 'starting', message: 'Starting portable OBS setup...' };
+      broadcast('runtime_state', state.runtime);
+      runtimeProc = spawn('node', [path.join(__dirname, 'setup-runtime.mjs')], { cwd: __dirname, stdio: ['ignore', 'pipe', 'pipe'] });
+      let buf = '';
+      runtimeProc.stdout.on('data', (chunk) => {
+        buf += chunk.toString();
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          try {
+            const ev = JSON.parse(line.trim());
+            state.runtime = { installing: ev.status !== 'ready' && ev.status !== 'error', status: ev.status, message: ev.message };
+            if (ev.status === 'ready') {
+              state.obs.obsInstalled = true;
+              state.obs.portableObsInstalled = true;
+              broadcast('obs_state', state.obs);
+            }
+            broadcast('runtime_state', state.runtime);
+          } catch {}
+        }
+      });
+      runtimeProc.on('close', () => {
+        runtimeProc = null;
+        state.runtime.installing = false;
+        broadcast('runtime_state', state.runtime);
+      });
+      return sendJson(res, 200, state.runtime);
+    }
+    if (req.method === 'GET' && url.pathname === '/api/standalone/audio-devices') {
+      return execFile('ffmpeg', ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'], { timeout: 5000 }, (_err, _stdout, stderr) => {
+        const devices = [];
+        for (const line of String(stderr || '').split(/\r?\n/)) {
+          const m = line.match(/"([^"]+)"\s+\(audio\)/);
+          if (m && !devices.includes(m[1])) devices.push(m[1]);
+        }
+        sendJson(res, 200, { devices });
       });
     }
     if (req.method === 'GET' && url.pathname === '/api/obs/plugins') {
@@ -851,20 +937,20 @@ const server = http.createServer(async (req, res) => {
       const fps = Math.max(24, Math.min(120, Number(body.fps || 60)));
       const bitrateKbps = Math.max(1500, Math.min(50000, Number(body.bitrateKbps || recommendedBitrateKbps(h, fps))));
       const encoder = body.encoder === 'libx264' ? 'libx264' : 'h264_nvenc';
+      const audioDevice = String(body.audioDevice || '').replace(/["\r\n]/g, '').trim();
       const teeTargets = active
         .map((d) => `[f=flv:onfail=ignore]${d.server.replace(/\/$/, '')}/${d.key}`)
         .join('|');
       const args = [
         '-y',
-        '-f', 'gdigrab', '-framerate', String(fps), '-i', 'desktop',
-        '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
-        '-vf', `scale=${w}:${h}`,
+        ...(audioDevice ? ['-f', 'dshow', '-i', `audio=${audioDevice}`] : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100']),
+        '-filter_complex', `ddagrab=framerate=${fps}:draw_mouse=1,hwdownload,format=bgra,scale=${w}:${h}:flags=fast_bilinear,format=yuv420p[v]`,
+        '-map', '[v]', '-map', '0:a',
         '-c:v', encoder,
-        ...(encoder === 'libx264' ? ['-preset', 'veryfast'] : ['-preset', 'p4']),
+        ...(encoder === 'libx264' ? ['-preset', 'veryfast'] : ['-preset', 'p4', '-tune', 'll', '-rc', 'cbr']),
         '-b:v', `${bitrateKbps}k`, '-maxrate', `${bitrateKbps}k`, '-bufsize', `${bitrateKbps * 2}k`,
-        '-pix_fmt', 'yuv420p', '-g', String(fps * 2),
-        '-c:a', 'aac', '-b:a', '128k',
-        '-map', '0:v', '-map', '1:a',
+        '-g', String(fps * 2),
+        '-c:a', 'aac', '-b:a', '160k',
         '-rw_timeout', '5000000', '-flvflags', 'no_duration_filesize',
         '-f', 'tee', teeTargets
       ];
@@ -878,7 +964,7 @@ const server = http.createServer(async (req, res) => {
         state.standalone.active = false;
         broadcast('standalone_state', state.standalone);
       });
-      state.standalone = { active: true, targetsCount: active.length, resolution: resStr, fps, encoder, lastError: null };
+      state.standalone = { active: true, targetsCount: active.length, resolution: resStr, fps, encoder, audioDevice, lastError: null };
       broadcast('standalone_state', state.standalone);
       return sendJson(res, 200, state.standalone);
     }
