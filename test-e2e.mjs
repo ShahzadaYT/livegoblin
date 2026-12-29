@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
 import { spawn } from 'node:child_process';
+import WebSocket from 'ws';
 
 const PORT = 8788;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -125,6 +128,16 @@ async function main() {
       assert.equal(setupSt.json.micDepsReady, true);
       const badTw = await req('/api/chat/twitch/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"channel":""}' });
       assert.equal(badTw.status, 400);
+      const discTw = await req('/api/chat/twitch/disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      assert.equal(discTw.status, 200);
+      const wsInit = await new Promise((resolve, reject) => {
+        const w = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+        w.once('message', (raw) => { w.close(); resolve(JSON.parse(raw.toString())); });
+        w.once('error', reject);
+      });
+      assert.equal(wsInit.event, 'init');
+      assert.ok(wsInit.payload.chatBridge);
+      assert.ok(wsInit.payload.setup);
       const ov16 = await req('/overlay?layout=16x9');
       const ov9 = await req('/overlay?layout=9x16');
       assert.equal(ov16.status, 200);
@@ -135,6 +148,29 @@ async function main() {
       assert.equal(sp.status, 200);
       const ai = await req('/api/ai/trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"force":true}' });
       assert.equal(ai.status, 200);
+    });
+
+    await check('Static Integrity: DOM IDs, JS Handlers & Script Syntax', async () => {
+      for (const file of ['public/index.html', 'public/overlay.html']) {
+        const src = fs.readFileSync(file, 'utf8');
+        const ids = new Set([...src.matchAll(/\bid=["']([^"']+)["']/g)].map((m) => m[1]));
+        const getIds = [...src.matchAll(/getElementById\(["']([^"']+)["']\)/g)].map((m) => m[1]);
+        assert.deepEqual(getIds.filter((id) => !ids.has(id)), [], `Missing DOM IDs in ${file}`);
+        const fns = new Set([...src.matchAll(/(?:async\s+)?function\s+([a-zA-Z0-9_]+)\s*\(/g)].map((m) => m[1]));
+        const handlers = [...src.matchAll(/on(?:click|change|input|keydown)=["']([^"']+)["']/g)].map((m) => m[1]);
+        const missing = [];
+        for (const h of handlers) {
+          for (const m of h.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)) {
+            if (!fns.has(m[1]) && !['if', 'confirm', 'alert', 'Number', 'String', 'Boolean', 'getElementById'].includes(m[1])) {
+              missing.push(m[1]);
+            }
+          }
+        }
+        assert.deepEqual(missing, [], `Missing handler functions in ${file}`);
+        for (const m of src.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)) {
+          new vm.Script(m[1], { filename: file });
+        }
+      }
     });
 
     console.log(`\nALL ${passed} E2E CHECKS PASSED!`);

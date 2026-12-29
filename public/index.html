@@ -745,6 +745,17 @@
     window.addEventListener('resize', scaleStageOverlays);
     setTimeout(scaleStageOverlays, 50);
 
+    function togglePreview() {
+      previewOn = !previewOn;
+      document.getElementById('previewToggleBtn').textContent = previewOn ? 'Preview: ON' : 'Preview: OFF';
+      if (previewOn) pollPreview();
+      else {
+        document.getElementById('previewImg1').style.display = 'none';
+        document.getElementById('previewImg2').style.display = 'none';
+        document.getElementById('previewPlaceholder').style.display = stageOverlayOn ? 'none' : 'block';
+      }
+    }
+
     function toggleStageOverlay() {
       stageOverlayOn = !stageOverlayOn;
       document.getElementById('overlayToggleBtn').textContent = stageOverlayOn ? 'Overlay: ON' : 'Overlay: OFF';

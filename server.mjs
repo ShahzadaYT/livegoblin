@@ -545,7 +545,7 @@ async function ensureEngineReady() {
   broadcast('obs_state', state.obs);
   try {
     await connectObs(config.obsUrl, config.obsPassword);
-    if (state.obs.connected) return;
+    if (state.obs.connected || config.preferences.engineMode !== 'obs') return;
     const obsExe = resolveObsPath();
     if (!obsExe) return;
     ensureObsWebSocketConfig(obsExe);
@@ -1556,6 +1556,13 @@ const server = http.createServer(async (req, res) => {
       micProc.stderr.on('data', (chunk) => {
         const msg = chunk.toString().trim();
         if (msg && !state.mic.lastError) state.mic.lastError = msg.slice(-200);
+      });
+      micProc.on('error', (err) => {
+        micProc = null;
+        state.mic.running = false;
+        state.mic.status = 'stopped';
+        state.mic.lastError = err?.message || 'Python not found on PATH';
+        broadcast('mic_state', state.mic);
       });
       micProc.on('close', () => {
         micProc = null;

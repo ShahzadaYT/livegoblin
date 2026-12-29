@@ -35,7 +35,7 @@ def post_speech(hub_url: str, text: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="CPU-only Whisper mic listener for Stream Hub")
+    parser = argparse.ArgumentParser(description="CPU-only Whisper mic listener for LiveGoblin")
     parser.add_argument("--hub-url", default="http://127.0.0.1:8787")
     parser.add_argument("--model", default="base.en")
     parser.add_argument("--device", type=int, default=None)
