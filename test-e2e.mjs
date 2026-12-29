@@ -71,6 +71,12 @@ async function main() {
       const au = await req('/api/standalone/audio-devices');
       assert.equal(au.status, 200);
       assert.ok(Array.isArray(au.json.devices));
+      const det = await req('/api/devices/detect');
+      assert.equal(det.status, 200);
+      assert.ok(Array.isArray(det.json.monitors) && det.json.monitors.length >= 1);
+      assert.ok(Array.isArray(det.json.videoDevices));
+      assert.ok(Array.isArray(det.json.audioDevices) && det.json.audioDevices.length >= 1);
+      assert.ok(Array.isArray(det.json.windows));
       const st = await req('/api/standalone/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       assert.equal(st.status, 400);
     });

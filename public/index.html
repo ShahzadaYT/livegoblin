@@ -244,11 +244,15 @@
                 <div class="row" style="gap:4px">
                   <select id="addSourceKind" style="padding:2px 4px;font-size:11px">
                     <option value="game">Game</option>
+                    <option value="window">Window</option>
                     <option value="display">Screen</option>
                     <option value="webcam">Webcam</option>
+                    <option value="mic">Mic Audio</option>
+                    <option value="desktop">Desktop Audio</option>
                     <option value="browser">Overlay</option>
                     <option value="text">Text</option>
                   </select>
+                  <button class="mini-btn" title="Refresh detected monitors, webcams, windows & audio" onclick="loadDetectedDevices()">Detect</button>
                   <button class="mini-btn" onclick="addSelectedSource()">+ Add</button>
                 </div>
               </div>
@@ -1013,55 +1017,114 @@
       }
 
       const scenesBox = document.getElementById('scenesBox');
-      scenesBox.innerHTML = obs.scenes?.length ? '' : '<span style="color:var(--muted)">Connect OBS...</span>';
-      (obs.scenes || []).forEach((s) => {
-        const row = document.createElement('div');
-        row.className = 'item-row' + (s === obs.currentScene ? ' active' : '');
-        row.textContent = s;
-        row.onclick = () => post('/api/obs/scene', { sceneName: s });
-        scenesBox.appendChild(row);
-      });
+      if (obs.scenes?.length) {
+        scenesBox.innerHTML = '';
+        (obs.scenes || []).forEach((s) => {
+          const row = document.createElement('div');
+          row.className = 'item-row' + (s === obs.currentScene ? ' active' : '');
+          row.textContent = s;
+          row.onclick = () => post('/api/obs/scene', { sceneName: s });
+          scenesBox.appendChild(row);
+        });
+      } else {
+        scenesBox.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <span style="color:var(--muted);font-size:11px">Built-in OBS engine is on standby.</span>
+            <div class="row" style="gap:6px">
+              <button class="btn-teal" style="padding:4px 8px;font-size:11px" onclick="launchObs()">Start Built-In Engine</button>
+              <button class="mini-btn" onclick="connectObs()">Reconnect</button>
+            </div>
+          </div>
+        `;
+      }
 
       const sourcesBox = document.getElementById('sourcesBox');
-      sourcesBox.innerHTML = obs.sources?.length ? '' : '<span style="color:var(--muted)">No sources</span>';
-      (obs.sources || []).forEach((src) => {
-        const row = document.createElement('div');
-        row.className = 'item-row';
-        row.innerHTML = `
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(src.sourceName)}</span>
-          <div class="row" style="gap:4px;flex-shrink:0">
-            <button class="mini-btn" title="Lock/Unlock">${src.locked ? '🔒' : '🔓'}</button>
-            <button class="mini-btn" title="Show/Hide">${src.enabled ? '👁' : '🚫'}</button>
-          </div>
-        `;
-        const btns = row.querySelectorAll('button');
-        btns[0].onclick = (e) => { e.stopPropagation(); post('/api/obs/source-lock', { sceneName: obs.currentScene, sceneItemId: src.sceneItemId, locked: !src.locked }); };
-        btns[1].onclick = (e) => { e.stopPropagation(); post('/api/obs/source-toggle', { sceneName: obs.currentScene, sceneItemId: src.sceneItemId, enabled: !src.enabled }); };
-        sourcesBox.appendChild(row);
-      });
+      if (obs.sources?.length) {
+        sourcesBox.innerHTML = '';
+        (obs.sources || []).forEach((src) => {
+          const row = document.createElement('div');
+          row.className = 'item-row';
+          row.innerHTML = `
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(src.sourceName)}</span>
+            <div class="row" style="gap:4px;flex-shrink:0">
+              <button class="mini-btn" title="Lock/Unlock">${src.locked ? '🔒' : '🔓'}</button>
+              <button class="mini-btn" title="Show/Hide">${src.enabled ? '👁' : '🚫'}</button>
+            </div>
+          `;
+          const btns = row.querySelectorAll('button');
+          btns[0].onclick = (e) => { e.stopPropagation(); post('/api/obs/source-lock', { sceneName: obs.currentScene, sceneItemId: src.sceneItemId, locked: !src.locked }); };
+          btns[1].onclick = (e) => { e.stopPropagation(); post('/api/obs/source-toggle', { sceneName: obs.currentScene, sceneItemId: src.sceneItemId, enabled: !src.enabled }); };
+          sourcesBox.appendChild(row);
+        });
+      } else {
+        renderDetectedSources();
+      }
 
       const mixerBox = document.getElementById('mixerBox');
-      mixerBox.innerHTML = obs.audioInputs?.length ? '' : '<span style="color:var(--muted)">No audio inputs</span>';
-      (obs.audioInputs || []).forEach((a) => {
+      if (obs.audioInputs?.length) {
+        mixerBox.innerHTML = '';
+        (obs.audioInputs || []).forEach((a) => {
+          const row = document.createElement('div');
+          row.className = 'mixer-row';
+          const pct = Math.round(a.volumeMul * 100);
+          row.innerHTML = `
+            <div class="mixer-top">
+              <span>${escapeHtml(a.name)} <span style="color:var(--muted)">(${a.volumeDb} dB)</span></span>
+              <button class="mini-btn">${a.muted ? '🔇 Muted' : `🔊 ${pct}%`}</button>
+            </div>
+            <input type="range" min="0" max="100" value="${pct}" />
+          `;
+          row.querySelector('button').onclick = () => post('/api/obs/audio/mute', { inputName: a.name });
+          row.querySelector('input').oninput = (e) => {
+            clearTimeout(volDebounce);
+            const val = Number(e.target.value) / 100;
+            volDebounce = setTimeout(() => post('/api/obs/audio/volume', { inputName: a.name, volumeMul: val }), 120);
+          };
+          mixerBox.appendChild(row);
+        });
+      } else {
+        renderDetectedMixer();
+      }
+    }
+
+    let detectedDevices = { monitors: [], videoDevices: [], audioDevices: [], windows: [] };
+    function renderDetectedSources() {
+      const box = document.getElementById('sourcesBox');
+      if (!box || obsConnected) return;
+      const items = [
+        ...(detectedDevices.monitors || []).map((m, i) => ({ tag: 'SCREEN', label: `${m.width}x${m.height}${m.primary ? ' (Primary)' : ` #${i + 1}`}` })),
+        ...(detectedDevices.videoDevices || []).map((v) => ({ tag: 'CAM', label: v })),
+        ...(detectedDevices.windows || []).slice(0, 6).map((w) => ({ tag: 'APP', label: `${w.process}: ${w.title}` }))
+      ];
+      box.innerHTML = items.length ? '' : '<span style="color:var(--muted)">Click Detect to scan hardware</span>';
+      items.forEach((it) => {
         const row = document.createElement('div');
-        row.className = 'mixer-row';
-        const pct = Math.round(a.volumeMul * 100);
-        row.innerHTML = `
-          <div class="mixer-top">
-            <span>${escapeHtml(a.name)} <span style="color:var(--muted)">(${a.volumeDb} dB)</span></span>
-            <button class="mini-btn">${a.muted ? '🔇 Muted' : `🔊 ${pct}%`}</button>
-          </div>
-          <input type="range" min="0" max="100" value="${pct}" />
-        `;
-        row.querySelector('button').onclick = () => post('/api/obs/audio/mute', { inputName: a.name });
-        row.querySelector('input').oninput = (e) => {
-          clearTimeout(volDebounce);
-          const val = Number(e.target.value) / 100;
-          volDebounce = setTimeout(() => post('/api/obs/audio/volume', { inputName: a.name, volumeMul: val }), 120);
-        };
-        mixerBox.appendChild(row);
+        row.className = 'item-row';
+        row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="badge b-tiktok">${it.tag}</span>${escapeHtml(it.label)}</span>`;
+        box.appendChild(row);
       });
     }
+    function renderDetectedMixer() {
+      const box = document.getElementById('mixerBox');
+      if (!box || obsConnected) return;
+      const devs = detectedDevices.audioDevices || [];
+      box.innerHTML = devs.length ? '' : '<span style="color:var(--muted)">No audio inputs detected</span>';
+      devs.forEach((name) => {
+        const row = document.createElement('div');
+        row.className = 'item-row';
+        row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="badge b-ai">MIC</span>${escapeHtml(name)}</span>`;
+        box.appendChild(row);
+      });
+    }
+    async function loadDetectedDevices() {
+      try {
+        const res = await fetch('/api/devices/detect');
+        detectedDevices = await res.json();
+        renderDetectedSources();
+        renderDetectedMixer();
+      } catch {}
+    }
+    loadDetectedDevices();
 
     function renderAi(ai) {
       aiPaused = Boolean(ai.paused);

@@ -92,8 +92,11 @@ function recommendedBitrateKbps(height, fps) {
 
 const SOURCE_KINDS = {
   game: { obsKind: 'game_capture', settings: { capture_mode: 'any_fullscreen' } },
+  window: { obsKind: 'window_capture', settings: {} },
   display: { obsKind: 'monitor_capture', settings: {} },
   webcam: { obsKind: 'dshow_input', settings: {} },
+  mic: { obsKind: 'wasapi_input_capture', settings: {} },
+  desktop: { obsKind: 'wasapi_output_capture', settings: {} },
   browser: { obsKind: 'browser_source', settings: { url: `http://127.0.0.1:${PORT}/overlay?layout=16x9`, width: 1920, height: 1080 } },
   text: { obsKind: 'text_gdiplus_v3', settings: { text: 'LiveGoblin Live' } }
 };
@@ -954,6 +957,38 @@ const server = http.createServer(async (req, res) => {
       });
       return sendJson(res, 200, state.setup);
     }
+    if (req.method === 'GET' && url.pathname === '/api/devices/detect') {
+      const dshowP = new Promise((resolve) => {
+        execFile('ffmpeg', ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'], { timeout: 4000 }, (_err, _stdout, stderr) => {
+          const videoDevices = [];
+          const audioDevices = [];
+          for (const line of String(stderr || '').split(/\r?\n/)) {
+            const vm = line.match(/"([^"]+)"\s+\(video\)/);
+            if (vm && !videoDevices.includes(vm[1])) videoDevices.push(vm[1]);
+            const am = line.match(/"([^"]+)"\s+\(audio\)/);
+            if (am && !audioDevices.includes(am[1])) audioDevices.push(am[1]);
+          }
+          resolve({ videoDevices, audioDevices });
+        });
+      });
+      const psCmd = "Add-Type -AssemblyName System.Windows.Forms; $m = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { @{ name=$_.DeviceName; width=$_.Bounds.Width; height=$_.Bounds.Height; primary=$_.Primary } }); $w = @(Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.Trim().Length -gt 0 } | Select-Object -First 25 | ForEach-Object { @{ process=$_.ProcessName; title=$_.MainWindowTitle } }); @{ monitors=$m; windows=$w } | ConvertTo-Json -Compress";
+      const winP = new Promise((resolve) => {
+        execFile('powershell', ['-NoProfile', '-Command', psCmd], { timeout: 5000 }, (err, stdout) => {
+          if (err) return resolve({ monitors: [], windows: [] });
+          try {
+            const j = JSON.parse(stdout);
+            resolve({
+              monitors: Array.isArray(j.monitors) ? j.monitors : (j.monitors ? [j.monitors] : []),
+              windows: Array.isArray(j.windows) ? j.windows : (j.windows ? [j.windows] : [])
+            });
+          } catch {
+            resolve({ monitors: [], windows: [] });
+          }
+        });
+      });
+      const [dshow, winInfo] = await Promise.all([dshowP, winP]);
+      return sendJson(res, 200, { ...winInfo, ...dshow });
+    }
     if (req.method === 'GET' && url.pathname === '/api/standalone/audio-devices') {
       return execFile('ffmpeg', ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'], { timeout: 5000 }, (_err, _stdout, stderr) => {
         const devices = [];
@@ -1270,7 +1305,7 @@ const server = http.createServer(async (req, res) => {
         sceneName,
         inputName: sourceName,
         inputKind: spec.obsKind,
-        inputSettings: spec.settings,
+        inputSettings: { ...spec.settings, ...(body.settings || {}) },
         sceneItemEnabled: true
       });
       await refreshObsState();
