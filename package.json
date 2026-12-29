@@ -1,6 +1,8 @@
 {
   "name": "livegoblin",
   "version": "0.1.0",
+  "author": "ShahzadaYT",
+  "license": "MIT",
   "description": "LiveGoblin: Compact $0/month OBS Control Hub, Zero-Reencode Multistreamer, Unified Chat & AI Crew Overlay",
   "main": "electron/main.cjs",
   "type": "module",
