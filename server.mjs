@@ -174,6 +174,14 @@ const state = {
     ffmpegAvailable: false,
     lastError: null
   },
+  standalone: {
+    active: false,
+    targetsCount: 0,
+    resolution: '1920x1080',
+    fps: 60,
+    encoder: 'h264_nvenc',
+    lastError: null
+  },
   lastSpeechAt: 0,
   lastRealChatAt: 0,
   lastAiTriggerAt: 0,
@@ -184,6 +192,7 @@ const state = {
 let micProc = null;
 let ssnWs = null;
 let relayProc = null;
+let standaloneProc = null;
 
 execFile('ffmpeg', ['-version'], { timeout: 3000 }, (err) => {
   state.multistream.ffmpegAvailable = !err;
@@ -245,6 +254,7 @@ function maskedState() {
     mic: state.mic,
     ssn: state.ssn,
     multistream: state.multistream,
+    standalone: state.standalone,
     destinations: maskDestinations(config.destinations),
     preferences: config.preferences,
     ai: {
@@ -697,6 +707,7 @@ const server = http.createServer(async (req, res) => {
         micStatus: state.mic.status,
         ssnConnected: state.ssn.connected,
         multistreamActive: state.multistream.active,
+        standaloneActive: state.standalone.active,
         ffmpegAvailable: state.multistream.ffmpegAvailable,
         aiProvider: config.ai.provider,
         dualOutput: config.preferences.dualOutput,
@@ -826,6 +837,57 @@ const server = http.createServer(async (req, res) => {
       await refreshObsState();
       broadcast('multistream_state', state.multistream);
       return sendJson(res, 200, state.multistream);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/standalone/start') {
+      const body = await readJsonBody(req);
+      const active = config.destinations.filter((d) => d.enabled && isValidRtmpUrl(d.server) && isValidStreamKey(d.key));
+      if (active.length === 0) return sendJson(res, 400, { error: 'Add and enable at least one destination first.' });
+      if (!state.multistream.ffmpegAvailable) {
+        return sendJson(res, 400, { error: 'FFmpeg is required on PATH for built-in standalone streaming.' });
+      }
+      if (standaloneProc) { try { standaloneProc.kill(); } catch {} standaloneProc = null; }
+      const resStr = /^\d+x\d+$/.test(String(body.resolution || '')) ? String(body.resolution) : '1920x1080';
+      const [w, h] = resStr.split('x').map(Number);
+      const fps = Math.max(24, Math.min(120, Number(body.fps || 60)));
+      const bitrateKbps = Math.max(1500, Math.min(50000, Number(body.bitrateKbps || recommendedBitrateKbps(h, fps))));
+      const encoder = body.encoder === 'libx264' ? 'libx264' : 'h264_nvenc';
+      const teeTargets = active
+        .map((d) => `[f=flv:onfail=ignore]${d.server.replace(/\/$/, '')}/${d.key}`)
+        .join('|');
+      const args = [
+        '-y',
+        '-f', 'gdigrab', '-framerate', String(fps), '-i', 'desktop',
+        '-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100',
+        '-vf', `scale=${w}:${h}`,
+        '-c:v', encoder,
+        ...(encoder === 'libx264' ? ['-preset', 'veryfast'] : ['-preset', 'p4']),
+        '-b:v', `${bitrateKbps}k`, '-maxrate', `${bitrateKbps}k`, '-bufsize', `${bitrateKbps * 2}k`,
+        '-pix_fmt', 'yuv420p', '-g', String(fps * 2),
+        '-c:a', 'aac', '-b:a', '128k',
+        '-map', '0:v', '-map', '1:a',
+        '-rw_timeout', '5000000', '-flvflags', 'no_duration_filesize',
+        '-f', 'tee', teeTargets
+      ];
+      standaloneProc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      standaloneProc.stderr.on('data', (chunk) => {
+        const msg = chunk.toString();
+        if (msg.toLowerCase().includes('error')) state.standalone.lastError = redactSecrets(msg.slice(-180));
+      });
+      standaloneProc.on('close', () => {
+        standaloneProc = null;
+        state.standalone.active = false;
+        broadcast('standalone_state', state.standalone);
+      });
+      state.standalone = { active: true, targetsCount: active.length, resolution: resStr, fps, encoder, lastError: null };
+      broadcast('standalone_state', state.standalone);
+      return sendJson(res, 200, state.standalone);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/standalone/stop') {
+      if (standaloneProc) { try { standaloneProc.kill(); } catch {} standaloneProc = null; }
+      state.standalone.active = false;
+      state.standalone.targetsCount = 0;
+      broadcast('standalone_state', state.standalone);
+      return sendJson(res, 200, state.standalone);
     }
     if (req.method === 'GET' && url.pathname === '/api/system/display') {
       return sendJson(res, 200, await detectPrimaryDisplay());
@@ -1324,6 +1386,7 @@ function cleanup() {
   if (micProc) { try { micProc.kill(); } catch {} micProc = null; }
   if (ssnWs) { try { ssnWs.close(); } catch {} ssnWs = null; }
   if (relayProc) { try { relayProc.kill(); } catch {} relayProc = null; }
+  if (standaloneProc) { try { standaloneProc.kill(); } catch {} standaloneProc = null; }
 }
 process.on('exit', cleanup);
 process.on('SIGINT', () => { cleanup(); process.exit(0); });

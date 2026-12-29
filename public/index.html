@@ -460,6 +460,12 @@
             <button class="btn-teal" onclick="addDestination()">+ Add Target</button>
           </div>
           <div id="destList" style="display:flex;flex-direction:column;gap:6px"></div>
+          <label style="margin-top:4px">Streaming Engine
+            <select id="multiEngineMode">
+              <option value="standalone">Built-In Standalone (No OBS Required)</option>
+              <option value="obs">OBS Studio Backend (Scenes &amp; Overlays)</option>
+            </select>
+          </label>
           <div class="row" style="justify-content:space-between;margin-top:4px">
             <span id="bwEstimate" style="font-size:11px;color:var(--muted)">0 enabled (~0 Mbps upload)</span>
             <div class="row">
@@ -928,6 +934,12 @@
       const el = document.getElementById('multiStatusPill');
       if (el) el.textContent = ms.active ? `LIVE (${ms.mode}, ${ms.targetsCount} targets)` : `Idle${ms.lastError ? ` · ${ms.lastError}` : ''}`;
     }
+    function renderStandalone(st) {
+      if (!st) return;
+      const el = document.getElementById('multiStatusPill');
+      if (el && st.active) el.textContent = `STANDALONE LIVE (${st.resolution}@${st.fps}, ${st.targetsCount} targets)`;
+      else if (el && !st.active && st.lastError) el.textContent = `Idle · ${st.lastError}`;
+    }
     async function addDestination() {
       const res = await post('/api/multistream/destinations', {
         platform: document.getElementById('destPlatform').value,
@@ -940,11 +952,21 @@
       renderDestinations(res.destinations);
     }
     async function startMultistream() {
-      const res = await post('/api/multistream/start');
-      if (res.error) return alert(res.error);
-      renderMultistream(res);
+      const mode = document.getElementById('multiEngineMode')?.value || 'standalone';
+      if (mode === 'standalone') {
+        const res = await post('/api/standalone/start', { resolution: '1920x1080', fps: 60, encoder: 'h264_nvenc' });
+        if (res.error) return alert(res.error);
+        renderStandalone(res);
+      } else {
+        const res = await post('/api/multistream/start');
+        if (res.error) return alert(res.error);
+        renderMultistream(res);
+      }
     }
-    async function stopMultistream() { renderMultistream(await post('/api/multistream/stop')); }
+    async function stopMultistream() {
+      renderStandalone(await post('/api/standalone/stop'));
+      renderMultistream(await post('/api/multistream/stop'));
+    }
     async function loadObsPlugins() {
       try {
         const p = await (await fetch('/api/obs/plugins')).json();
@@ -1188,6 +1210,7 @@
         renderSsn(payload.ssn);
         renderDestinations(payload.destinations);
         renderMultistream(payload.multistream);
+        renderStandalone(payload.standalone);
         renderPrefs(payload.preferences || {});
         renderOverlayTheme(payload.overlayTheme);
         document.getElementById('clearPinBtn').style.display = payload.pinnedMessage ? 'inline-block' : 'none';
@@ -1199,6 +1222,7 @@
       else if (event === 'overlay_theme') renderOverlayTheme(payload);
       else if (event === 'destinations') renderDestinations(payload);
       else if (event === 'multistream_state') renderMultistream(payload);
+      else if (event === 'standalone_state') renderStandalone(payload);
       else if (event === 'mic_state') renderMic(payload);
       else if (event === 'ssn_state') renderSsn(payload);
       else if (event === 'preferences') renderPrefs(payload);

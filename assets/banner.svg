@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070a0f"/>
+      <stop offset="55%" stop-color="#0d131d"/>
+      <stop offset="100%" stop-color="#09151a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#22d3ee"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="22%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1200" height="320" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="320" rx="18" fill="url(#glow)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="17" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+
+  <!-- Subtle grid accent -->
+  <g stroke="#1e293b" stroke-opacity="0.45" stroke-width="1">
+    <line x1="0" y1="80" x2="1200" y2="80"/>
+    <line x1="0" y1="240" x2="1200" y2="240"/>
+    <line x1="920" y1="0" x2="920" y2="320"/>
+    <line x1="1060" y1="0" x2="1060" y2="320"/>
+  </g>
+
+  <!-- Goblin / Broadcast Mark -->
+  <g transform="translate(84, 88)">
+    <rect width="132" height="132" rx="28" fill="#0f1722" stroke="url(#accent)" stroke-width="2.5"/>
+    <path d="M26 42 L48 56 L42 30 Z" fill="url(#accent)"/>
+    <path d="M106 42 L84 56 L90 30 Z" fill="url(#accent)"/>
+    <circle cx="50" cy="68" r="8" fill="#2dd4bf"/>
+    <circle cx="82" cy="68" r="8" fill="#22d3ee"/>
+    <path d="M46 92 Q66 106 86 92" fill="none" stroke="url(#accent)" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="106" cy="24" r="6" fill="#ef4444"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="252" y="136" fill="#f8fafc" font-family="Inter, system-ui, -apple-system, Segoe UI, sans-serif" font-size="60" font-weight="800" letter-spacing="-1.5">LiveGoblin</text>
+  <text x="254" y="176" fill="#94a3b8" font-family="Inter, system-ui, -apple-system, Segoe UI, sans-serif" font-size="21" font-weight="500">
+    Compact $0/mo Broadcast Studio · Zero-Reencode Multistreaming · CPU AI Crew
+  </text>
+
+  <!-- Stat Pills -->
+  <g transform="translate(254, 206)" font-family="Inter, system-ui, -apple-system, Segoe UI, sans-serif" font-size="14" font-weight="700">
+    <rect x="0" y="0" width="126" height="34" rx="17" fill="#0f1722" stroke="#2dd4bf" stroke-opacity="0.5"/>
+    <text x="63" y="22" fill="#2dd4bf" text-anchor="middle">~71 MB RAM</text>
+
+    <rect x="138" y="0" width="118" height="34" rx="17" fill="#0f1722" stroke="#22d3ee" stroke-opacity="0.5"/>
+    <text x="197" y="22" fill="#22d3ee" text-anchor="middle">0 GB VRAM</text>
+
+    <rect x="268" y="0" width="142" height="34" rx="17" fill="#0f1722" stroke="#334155"/>
+    <text x="339" y="22" fill="#e2e8f0" text-anchor="middle">OBS WebSocket v5</text>
+
+    <rect x="422" y="0" width="142" height="34" rx="17" fill="#0f1722" stroke="#334155"/>
+    <text x="493" y="22" fill="#e2e8f0" text-anchor="middle">Zero Watermark</text>
+  </g>
+</svg>
