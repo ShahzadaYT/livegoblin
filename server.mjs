@@ -159,6 +159,7 @@ const config = loadConfig();
 const state = {
   obs: {
     connected: false,
+    engineStatus: 'standby',
     url: config.obsUrl,
     obsInstalled: Boolean(resolveObsPath()),
     portableObsInstalled: fs.existsSync(PORTABLE_OBS_EXE),
@@ -507,15 +508,49 @@ async function connectObs(url, password) {
   try {
     await obs.connect(config.obsUrl, config.obsPassword || undefined);
     state.obs.connected = true;
+    state.obs.engineStatus = 'ready';
     state.obs.lastError = null;
     await refreshObsState();
     resetStatsTimer();
   } catch (err) {
     state.obs.connected = false;
+    state.obs.engineStatus = 'standby';
     state.obs.lastError = err?.message || 'Failed to connect to OBS WebSocket';
     broadcast('obs_state', state.obs);
   }
   return state.obs;
+}
+
+let engineBooting = false;
+async function ensureEngineReady() {
+  if (state.obs.connected || engineBooting) return;
+  engineBooting = true;
+  state.obs.engineStatus = 'starting';
+  broadcast('obs_state', state.obs);
+  try {
+    await connectObs(config.obsUrl, config.obsPassword);
+    if (state.obs.connected) return;
+    const obsExe = resolveObsPath();
+    if (!obsExe) return;
+    ensureObsWebSocketConfig(obsExe);
+    const child = spawn(obsExe, ['--minimize-to-tray'], {
+      cwd: path.dirname(obsExe),
+      detached: true,
+      stdio: 'ignore'
+    });
+    child.unref();
+    for (let i = 0; i < 4; i += 1) {
+      await new Promise((r) => setTimeout(r, 2500));
+      await connectObs(config.obsUrl, config.obsPassword);
+      if (state.obs.connected) break;
+    }
+  } finally {
+    engineBooting = false;
+    if (!state.obs.connected) {
+      state.obs.engineStatus = 'standby';
+      broadcast('obs_state', state.obs);
+    }
+  }
 }
 
 async function launchObsBackend() {
@@ -1592,4 +1627,12 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`LiveGoblin running at http://127.0.0.1:${PORT}`);
   console.log(`OBS 16:9 Overlay: http://127.0.0.1:${PORT}/overlay?layout=16x9`);
   console.log(`OBS 9:16 Overlay: http://127.0.0.1:${PORT}/overlay?layout=9x16`);
+  if (process.env.LIVEGOBLIN_NO_AUTO_OBS !== '1') {
+    ensureEngineReady().catch(() => {});
+    setInterval(() => {
+      if (!state.obs.connected && config.preferences.engineMode === 'obs') {
+        connectObs(config.obsUrl, config.obsPassword).catch(() => {});
+      }
+    }, 8000);
+  }
 });

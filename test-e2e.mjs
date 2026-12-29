@@ -24,7 +24,7 @@ function runCmd(cmd, args) {
 
 async function main() {
   const srv = spawn('node', ['server.mjs'], {
-    env: { ...process.env, PORT: String(PORT) },
+    env: { ...process.env, PORT: String(PORT), LIVEGOBLIN_NO_AUTO_OBS: '1' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
@@ -115,6 +115,7 @@ async function main() {
       assert.equal(home.status, 200);
       assert.ok(home.text.includes('Standalone (GPU)'));
       assert.ok(home.text.includes('Auto-Optimize'));
+      assert.ok(!home.text.includes('Launch OBS Backend'));
       const ov16 = await req('/overlay?layout=16x9');
       const ov9 = await req('/overlay?layout=9x16');
       assert.equal(ov16.status, 200);

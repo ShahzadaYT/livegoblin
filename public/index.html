@@ -196,18 +196,17 @@
                 <button class="mini-btn" onclick="setupDualScene()">+ Setup 9:16 Scene</button>
               </div>
               <div class="row">
-                <button onclick="launchObs()">Launch OBS Backend</button>
-                <button class="btn-teal" onclick="connectObs()">Connect OBS</button>
+                <span id="stageEnginePill" class="mini-btn" style="cursor:default;color:var(--teal);border-color:rgba(45,212,191,0.35)">Engine: Ready</span>
               </div>
             </div>
             <div class="canvas-wrap">
               <div class="canvas-pane">
                 <div class="canvas-tag"><span>PC · 16:9</span></div>
                 <div id="previewFrame1" class="preview-frame r16x9" style="height:calc(100% - 22px)">
-                  <img id="previewImg1" style="display:none" alt="OBS Preview" />
+                  <img id="previewImg1" style="display:none" alt="Live Preview" />
                   <div id="previewPlaceholder" class="placeholder">
-                    <h3>OBS Studio Backend Ready</h3>
-                    <p>Click <strong>Launch OBS Backend</strong> → <strong>Connect OBS</strong>, then click <strong>Starter</strong> in Scenes to auto-create beginner scenes.</p>
+                    <h3 id="phTitle">Built-In GPU Engine Ready</h3>
+                    <p id="phBody">DXGI Desktop Duplication + NVENC is active. Add destinations in <strong>Multistream</strong> and click <strong>Go Live</strong>.</p>
                   </div>
                 </div>
               </div>
@@ -518,7 +517,7 @@
     <!-- Bottom Status Bar -->
     <footer class="footer">
       <div class="row" style="gap:16px">
-        <span class="row" style="gap:6px"><span id="obsDot" class="dot"></span><strong id="obsStatusText">OBS Disconnected</strong></span>
+        <span class="row" style="gap:6px"><span id="obsDot" class="dot ok"></span><strong id="obsStatusText">Engine Ready</strong></span>
         <span class="stat">FPS: <strong id="statFps">0</strong></span>
         <span class="stat">CPU: <strong id="statCpu">0%</strong></span>
         <span class="stat">Skipped: <strong id="statSkip">0</strong></span>
@@ -550,13 +549,7 @@
           <h3 style="margin:0">Hardware &amp; Speed Auto-Optimizer</h3>
           <p style="color:var(--muted);margin:0">Detect your CPU, GPU NVENC, monitor resolution, and real upload speed to apply optimal stream settings.</p>
           <button class="btn-teal" onclick="closeSettings(); openWizard();">Run Auto-Optimize Wizard</button>
-          <h3 style="margin:8px 0 0">OBS Backend &amp; Safety</h3>
-          <label>OBS WebSocket URL <input id="obsUrl" value="ws://127.0.0.1:4455" /></label>
-          <label>OBS WebSocket Password <input id="obsPass" type="password" placeholder="Leave blank if disabled" /></label>
-          <div class="row">
-            <button onclick="launchObs()">Launch OBS Minimized</button>
-            <button class="btn-teal" onclick="connectObs()">Connect OBS</button>
-          </div>
+          <h3 style="margin:8px 0 0">Safety &amp; Recording</h3>
           <label class="row" style="flex-direction:row;align-items:center">
             <input id="prefConfirmLive" type="checkbox" checked /> Show confirmation dialog before going live
           </label>
@@ -564,6 +557,17 @@
             <input id="prefAutoRecord" type="checkbox" /> Automatically record when streaming starts
           </label>
           <button onclick="savePrefs()">Save General Preferences</button>
+          <details style="margin-top:6px">
+            <summary style="cursor:pointer;color:var(--muted);font-size:12px">Advanced Engine Connection (Auto-managed by default)</summary>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+              <label>WebSocket URL <input id="obsUrl" value="ws://127.0.0.1:4455" /></label>
+              <label>WebSocket Password <input id="obsPass" type="password" placeholder="Leave blank if disabled" /></label>
+              <div class="row">
+                <button onclick="launchObs()">Restart Pro Engine</button>
+                <button class="btn-teal" onclick="connectObs()">Reconnect</button>
+              </div>
+            </div>
+          </details>
           <h3 style="margin:8px 0 0">Portable OBS Runtime (Zero-Touch Install)</h3>
           <div id="runtimeStatusBox" class="msg" style="font-size:12px;color:var(--muted)">Checking runtime...</div>
           <button onclick="installPortableObs()">1-Click Install Portable OBS Runtime</button>
@@ -703,6 +707,22 @@
       document.getElementById('mobilePane').style.display = dualOutput ? 'flex' : 'none';
       document.getElementById('dualControls').style.display = dualOutput ? 'flex' : 'none';
       document.getElementById('stageLabel').textContent = dualOutput ? 'Dual Output (PC 16:9 + Mobile 9:16)' : 'PC 16:9';
+      const pill = document.getElementById('stageEnginePill');
+      const phTitle = document.getElementById('phTitle');
+      const phBody = document.getElementById('phBody');
+      if (engineMode === 'standalone') {
+        if (pill) pill.textContent = 'Standalone GPU: Ready';
+        if (phTitle) phTitle.textContent = 'Built-In GPU Engine Ready';
+        if (phBody) phBody.innerHTML = 'DXGI Desktop Duplication + NVENC is active. Add destinations in <strong>Multistream</strong> and click <strong>Go Live</strong>.';
+        document.getElementById('obsDot').className = 'dot ok';
+        document.getElementById('obsStatusText').textContent = 'Standalone GPU Ready';
+      } else {
+        if (pill) pill.textContent = obsConnected ? 'Pro Engine: Ready' : 'Pro Engine: Starting...';
+        if (phTitle) phTitle.textContent = obsConnected ? 'Pro Scene Engine Ready' : 'Starting Built-In Scene Engine...';
+        if (phBody) phBody.innerHTML = 'Scenes, sources, and overlays start automatically. Click <strong>Starter</strong> in Scenes for 1-click beginner scenes.';
+        document.getElementById('obsDot').className = 'dot' + (obsConnected ? ' ok' : '');
+        document.getElementById('obsStatusText').textContent = obsConnected ? 'Pro Engine Ready' : 'Pro Engine Starting...';
+      }
     }
 
     async function setEngineMode(mode) {
@@ -863,8 +883,7 @@
           vsSel.appendChild(opt);
         });
       }
-      document.getElementById('obsDot').className = 'dot' + (obs.connected ? ' ok' : '');
-      document.getElementById('obsStatusText').textContent = obs.connected ? 'OBS Connected' : 'OBS Disconnected';
+      applyDualUi();
       document.getElementById('statFps').textContent = obs.fps || 0;
       document.getElementById('statCpu').textContent = `${obs.cpuUsage || 0}%`;
       document.getElementById('statSkip').textContent = obs.skippedFrames || 0;
@@ -1136,7 +1155,7 @@
         else renderStandalone(res);
         return;
       }
-      if (!obsConnected) return alert('Connect OBS first (Launch OBS Backend → Connect OBS) or switch to Standalone (GPU) in the top bar.');
+      if (!obsConnected) return alert('Pro Engine is still starting. Wait a moment or switch to Standalone (GPU) in the top bar.');
       if (confirmGoLive && !obsStreaming && !confirm('Start streaming live to your configured OBS destinations?')) return;
       obsAction('toggleStream');
     }
