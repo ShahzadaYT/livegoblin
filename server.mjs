@@ -686,6 +686,10 @@ async function ensureEngineReady() {
 }
 
 async function launchObsBackend() {
+  if (state.obs.connected) return { launched: false, obs: state.obs };
+  await connectObs(config.obsUrl, config.obsPassword);
+  if (state.obs.connected) return { launched: false, obs: state.obs };
+  if (engineBooting) return { launched: false, obs: state.obs };
   const obsExe = resolveObsPath();
   if (!obsExe) {
     state.obs.lastError = 'No OBS runtime found. Click "1-Click Install Portable OBS Runtime" in Settings or install OBS Studio.';
@@ -1741,11 +1745,11 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       state.poll = {
         enabled: body.enabled !== undefined ? Boolean(body.enabled) : state.poll.enabled,
-        question: String(body.question ?? state.poll.question).slice(0, 80),
-        opt1: String(body.opt1 ?? state.poll.opt1).slice(0, 30),
-        opt2: String(body.opt2 ?? state.poll.opt2).slice(0, 30),
-        votes1: body.reset ? 0 : Number(body.votes1 ?? state.poll.votes1),
-        votes2: body.reset ? 0 : Number(body.votes2 ?? state.poll.votes2)
+        question: String(body.question ?? state.poll.question).trim().slice(0, 80) || state.poll.question || 'Quick Poll?',
+        opt1: String(body.opt1 ?? state.poll.opt1).trim().slice(0, 30) || state.poll.opt1 || 'Option 1',
+        opt2: String(body.opt2 ?? state.poll.opt2).trim().slice(0, 30) || state.poll.opt2 || 'Option 2',
+        votes1: body.reset ? 0 : Math.max(0, Number(body.votes1 ?? state.poll.votes1) || 0),
+        votes2: body.reset ? 0 : Math.max(0, Number(body.votes2 ?? state.poll.votes2) || 0)
       };
       broadcast('poll_state', state.poll);
       return sendJson(res, 200, state.poll);
@@ -1753,7 +1757,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/overlay/theme') {
       const body = await readJsonBody(req);
       if (body.theme && ['glass', 'neon', 'minimal', 'broadcast'].includes(body.theme)) config.overlayTheme.theme = body.theme;
-      if (body.accent) config.overlayTheme.accent = String(body.accent).slice(0, 20);
+      if (body.accent && /^#[0-9a-f]{6}$/i.test(String(body.accent).trim())) {
+        config.overlayTheme.accent = String(body.accent).trim();
+      } else if (!/^#[0-9a-f]{6}$/i.test(String(config.overlayTheme.accent || ''))) {
+        config.overlayTheme.accent = '#31c4a8';
+      }
       if (body.fontSize && ['sm', 'md', 'lg'].includes(body.fontSize)) config.overlayTheme.fontSize = body.fontSize;
       if (body.opacity !== undefined) config.overlayTheme.opacity = Math.max(20, Math.min(100, Number(body.opacity)));
       if (body.showChat !== undefined) config.overlayTheme.showChat = Boolean(body.showChat);

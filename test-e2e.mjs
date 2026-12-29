@@ -183,6 +183,12 @@ async function main() {
       assert.equal(clampGoal.status, 200);
       assert.equal(clampGoal.json.current, 0);
       assert.ok(clampGoal.json.target >= 1);
+      const badTheme = await req('/api/overlay/theme', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"accent":"javascript:alert(1)"}' });
+      assert.equal(badTheme.status, 200);
+      assert.match(badTheme.json.accent, /^#[0-9a-f]{6}$/i);
+      const emptyPoll = await req('/api/overlay/poll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"enabled":true,"question":"","opt1":"","opt2":""}' });
+      assert.equal(emptyPoll.status, 200);
+      assert.ok(emptyPoll.json.question.length > 0 && emptyPoll.json.opt1.length > 0 && emptyPoll.json.opt2.length > 0);
       const ov16 = await req('/overlay?layout=16x9');
       const ov9 = await req('/overlay?layout=9x16');
       const ovAi = await req('/overlay/ai');
