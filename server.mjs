@@ -121,6 +121,7 @@ function loadConfig() {
       scale: 100
     },
     ssnUrl: '',
+    channels: { twitch: '', youtube: '', tiktok: '', kick: '' },
     destinations: [],
     ai: {
       provider: 'demo',
@@ -140,6 +141,7 @@ function loadConfig() {
         ...defaults,
         ...saved,
         destinations: Array.isArray(saved.destinations) ? saved.destinations : [],
+        channels: { ...defaults.channels, ...(saved.channels || {}) },
         preferences: { ...defaults.preferences, ...(saved.preferences || {}) },
         overlayTheme: { ...defaults.overlayTheme, ...(saved.overlayTheme || {}) },
         ai: { ...defaults.ai, ...(saved.ai || {}) }
@@ -197,6 +199,16 @@ const state = {
     url: config.ssnUrl || '',
     lastError: null
   },
+  chatBridge: {
+    twitchConnected: false,
+    twitchChannel: config.channels?.twitch || '',
+    lastError: null
+  },
+  setup: {
+    installingMic: false,
+    status: 'idle',
+    message: ''
+  },
   multistream: {
     active: false,
     mode: 'idle',
@@ -227,9 +239,11 @@ const state = {
 
 let micProc = null;
 let ssnWs = null;
+let twitchWs = null;
 let relayProc = null;
 let standaloneProc = null;
 let runtimeProc = null;
+let micInstallProc = null;
 
 execFile('ffmpeg', ['-version'], { timeout: 3000 }, (err) => {
   state.multistream.ffmpegAvailable = !err;
@@ -290,6 +304,8 @@ function maskedState() {
     overlayTheme: config.overlayTheme,
     mic: state.mic,
     ssn: state.ssn,
+    chatBridge: state.chatBridge,
+    setup: state.setup,
     multistream: state.multistream,
     standalone: state.standalone,
     runtime: state.runtime,
@@ -856,6 +872,51 @@ const server = http.createServer(async (req, res) => {
         broadcast('runtime_state', state.runtime);
       });
       return sendJson(res, 200, state.runtime);
+    }
+    if (req.method === 'GET' && url.pathname === '/api/setup/status') {
+      return execFile('python', ['-c', 'import faster_whisper, sounddevice'], { timeout: 5000 }, (err) => {
+        sendJson(res, 200, {
+          micDepsReady: !err,
+          installingMic: state.setup.installingMic,
+          setupStatus: state.setup.status,
+          setupMessage: state.setup.message,
+          ffmpegAvailable: state.multistream.ffmpegAvailable,
+          portableObsInstalled: fs.existsSync(PORTABLE_OBS_EXE),
+          systemObsInstalled: fs.existsSync(SYSTEM_OBS_EXE)
+        });
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/setup/install-mic') {
+      if (micInstallProc) return sendJson(res, 200, state.setup);
+      state.setup = { installingMic: true, status: 'installing', message: 'Installing faster-whisper & sounddevice...' };
+      broadcast('setup_state', state.setup);
+      micInstallProc = spawn('python', ['-m', 'pip', 'install', 'faster-whisper', 'sounddevice'], { cwd: __dirname, stdio: ['ignore', 'pipe', 'pipe'] });
+      let lastLine = '';
+      const onOut = (chunk) => {
+        const lines = chunk.toString().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        if (lines.length) {
+          lastLine = lines[lines.length - 1].slice(0, 120);
+          state.setup.message = lastLine;
+          broadcast('setup_state', state.setup);
+        }
+      };
+      micInstallProc.stdout.on('data', onOut);
+      micInstallProc.stderr.on('data', onOut);
+      micInstallProc.on('error', (err) => {
+        micInstallProc = null;
+        state.setup = { installingMic: false, status: 'error', message: err?.message || 'Python/pip not found' };
+        broadcast('setup_state', state.setup);
+      });
+      micInstallProc.on('close', (code) => {
+        micInstallProc = null;
+        state.setup = {
+          installingMic: false,
+          status: code === 0 ? 'ready' : 'error',
+          message: code === 0 ? 'AI Mic Engine installed & ready!' : (lastLine || `pip exited with code ${code}`)
+        };
+        broadcast('setup_state', state.setup);
+      });
+      return sendJson(res, 200, state.setup);
     }
     if (req.method === 'GET' && url.pathname === '/api/standalone/audio-devices') {
       return execFile('ffmpeg', ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'], { timeout: 5000 }, (_err, _stdout, stderr) => {
@@ -1563,6 +1624,61 @@ const server = http.createServer(async (req, res) => {
       broadcast('ssn_state', state.ssn);
       return sendJson(res, 200, state.ssn);
     }
+    if (req.method === 'POST' && url.pathname === '/api/chat/twitch/connect') {
+      const body = await readJsonBody(req);
+      const ch = String(body.channel || '').trim().replace(/^#/, '').toLowerCase();
+      if (!ch || !/^[a-z0-9_]{1,32}$/.test(ch)) {
+        return sendJson(res, 400, { error: 'Valid Twitch channel name required' });
+      }
+      if (twitchWs) { try { twitchWs.close(); } catch {} twitchWs = null; }
+      config.channels.twitch = ch;
+      saveConfig(config);
+      state.chatBridge = { twitchConnected: false, twitchChannel: ch, lastError: null };
+      try {
+        twitchWs = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+        twitchWs.on('open', () => {
+          twitchWs.send('PASS SCHMOOPIIE\r\n');
+          twitchWs.send(`NICK justinfan${10000 + Math.floor(Math.random() * 80000)}\r\n`);
+          twitchWs.send(`JOIN #${ch}\r\n`);
+          state.chatBridge.twitchConnected = true;
+          state.chatBridge.lastError = null;
+          broadcast('chat_bridge', state.chatBridge);
+        });
+        twitchWs.on('message', (raw) => {
+          const lines = raw.toString().split('\r\n');
+          for (const line of lines) {
+            if (!line) continue;
+            if (line.startsWith('PING ')) {
+              try { twitchWs.send('PONG :tmi.twitch.tv\r\n'); } catch {}
+              continue;
+            }
+            const m = line.match(/^:([^!]+)![^ ]+ PRIVMSG #[^ ]+ :(.+)$/);
+            if (m) {
+              pushMessage({ platform: 'twitch', user: m[1], text: m[2] });
+            }
+          }
+        });
+        twitchWs.on('error', (err) => {
+          state.chatBridge.twitchConnected = false;
+          state.chatBridge.lastError = err?.message || 'Twitch IRC error';
+          broadcast('chat_bridge', state.chatBridge);
+        });
+        twitchWs.on('close', () => {
+          state.chatBridge.twitchConnected = false;
+          broadcast('chat_bridge', state.chatBridge);
+        });
+      } catch (err) {
+        state.chatBridge.lastError = err?.message || 'Twitch connection failed';
+      }
+      broadcast('chat_bridge', state.chatBridge);
+      return sendJson(res, 200, state.chatBridge);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/chat/twitch/disconnect') {
+      if (twitchWs) { try { twitchWs.close(); } catch {} twitchWs = null; }
+      state.chatBridge.twitchConnected = false;
+      broadcast('chat_bridge', state.chatBridge);
+      return sendJson(res, 200, state.chatBridge);
+    }
     if (req.method === 'POST' && url.pathname === '/api/ai/config') {
       const body = await readJsonBody(req);
       config.ai.provider = body.provider || config.ai.provider;
@@ -1616,8 +1732,10 @@ setInterval(() => {
 function cleanup() {
   if (micProc) { try { micProc.kill(); } catch {} micProc = null; }
   if (ssnWs) { try { ssnWs.close(); } catch {} ssnWs = null; }
+  if (twitchWs) { try { twitchWs.close(); } catch {} twitchWs = null; }
   if (relayProc) { try { relayProc.kill(); } catch {} relayProc = null; }
   if (standaloneProc) { try { standaloneProc.kill(); } catch {} standaloneProc = null; }
+  if (micInstallProc) { try { micInstallProc.kill(); } catch {} micInstallProc = null; }
 }
 process.on('exit', cleanup);
 process.on('SIGINT', () => { cleanup(); process.exit(0); });

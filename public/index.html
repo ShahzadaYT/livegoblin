@@ -491,20 +491,30 @@
         </div>
 
         <div class="card">
-          <h3>OBS Browser Source Overlays &amp; Chat Bridge</h3>
-          <p style="color:var(--muted);margin:0">Paste into OBS → Sources → Browser (includes Chat, AI Crew, Pinned Card, Goal &amp; Poll):</p>
+          <h3>Live Chat Connections (Built-In, Zero Extra Apps)</h3>
+          <p style="color:var(--muted);margin:0;font-size:12px">Connect Twitch chat directly—no OAuth, no extensions, no Social Stream Ninja needed.</p>
+          <div class="row" style="margin-top:6px">
+            <input id="twitchChannelInput" placeholder="Twitch channel name (e.g. shahzadayt)" style="flex:1" />
+            <button class="btn-teal" onclick="connectTwitchChat()">Connect Live Chat</button>
+            <button onclick="disconnectTwitchChat()">Disconnect</button>
+          </div>
+          <div id="twitchBridgeStatus" style="font-size:12px;color:var(--muted)">Twitch Chat: Disconnected</div>
+          <details style="margin-top:6px">
+            <summary style="cursor:pointer;font-size:12px;color:var(--muted)">Advanced: Social Stream Ninja WebSocket &amp; Webhook</summary>
+            <div class="row" style="margin-top:6px">
+              <input id="ssnWsUrl" placeholder="ws://127.0.0.1:8080" style="flex:1" />
+              <button class="btn-teal" onclick="connectSsn()">Connect SSN</button>
+              <button onclick="disconnectSsn()">Disconnect</button>
+            </div>
+            <div id="ssnStatusText" style="font-size:12px;color:var(--muted);margin-top:4px">SSN: Disconnected</div>
+            <button style="margin-top:6px" onclick="copyUrl('/api/chat')">Copy Webhook URL (/api/chat)</button>
+          </details>
+          <h3 style="margin-top:8px">OBS Browser Source Overlays (Optional)</h3>
+          <p style="color:var(--muted);margin:0;font-size:12px">Paste into OBS → Sources → Browser (includes Chat, AI Crew, Pinned Card, Goal &amp; Poll):</p>
           <div class="row">
             <button onclick="copyUrl('/overlay?layout=16x9')">Copy 16:9 Overlay URL</button>
             <button onclick="copyUrl('/overlay?layout=9x16')">Copy 9:16 Overlay URL</button>
           </div>
-          <h3 style="margin-top:6px">Social Stream Ninja Live WebSocket Bridge</h3>
-          <div class="row">
-            <input id="ssnWsUrl" placeholder="ws://127.0.0.1:8080" style="flex:1" />
-            <button class="btn-teal" onclick="connectSsn()">Connect SSN</button>
-            <button onclick="disconnectSsn()">Disconnect</button>
-          </div>
-          <div id="ssnStatusText" style="font-size:12px;color:var(--muted)">SSN: Disconnected</div>
-          <button onclick="copyUrl('/api/chat')">Copy Webhook URL (/api/chat)</button>
           <div id="obsPluginsInfo" style="font-size:11px;color:var(--muted);margin-top:4px">OBS Plugins: checking...</div>
         </div>
       </div>
@@ -651,6 +661,16 @@
             <button onclick="loadMicDevices()">Refresh Mics</button>
             <button class="btn-teal" onclick="toggleMic()">Start / Stop Mic</button>
           </div>
+          <div class="msg" style="margin-top:8px">
+            <div class="row" style="justify-content:space-between">
+              <strong>AI Mic Engine (faster-whisper + sounddevice)</strong>
+              <span id="micEngineStatus" style="font-size:11px;color:var(--muted)">Checking...</span>
+            </div>
+            <div class="row" style="margin-top:6px">
+              <button id="installMicBtn" class="btn-teal" onclick="installMicEngine()">Install AI Mic Engine</button>
+              <span id="micInstallMsg" style="font-size:11px;color:var(--muted)"></span>
+            </div>
+          </div>
         </div>
         <div id="settingsMsg" style="font-size:12px;color:var(--teal)"></div>
       </div>
@@ -698,6 +718,7 @@
       document.getElementById('settingsModal').classList.add('open');
       loadHealthAndDisplay();
       loadMicDevices();
+      loadSetupStatus();
       if (obsConnected) loadObsSettings();
     }
     function closeSettings() { document.getElementById('settingsModal').classList.remove('open'); }
@@ -1157,6 +1178,46 @@
       document.getElementById('ssnStatusText').textContent = ssn.connected ? `SSN: Connected (${ssn.url})` : `SSN: Disconnected${ssn.lastError ? ` — ${ssn.lastError}` : ''}`;
     }
 
+    function renderChatBridge(cb) {
+      if (!cb) return;
+      const inp = document.getElementById('twitchChannelInput');
+      if (inp && cb.twitchChannel && !inp.value) inp.value = cb.twitchChannel;
+      const el = document.getElementById('twitchBridgeStatus');
+      if (el) {
+        el.textContent = cb.twitchConnected
+          ? `Twitch Chat: Connected (#${cb.twitchChannel})`
+          : `Twitch Chat: Disconnected${cb.lastError ? ` — ${cb.lastError}` : ''}`;
+        el.style.color = cb.twitchConnected ? 'var(--teal)' : 'var(--muted)';
+      }
+    }
+
+    function renderSetupState(st) {
+      if (!st) return;
+      const msg = document.getElementById('micInstallMsg');
+      if (msg && st.message) msg.textContent = st.message;
+      if (st.status === 'ready') loadSetupStatus();
+    }
+
+    async function loadSetupStatus() {
+      try {
+        const res = await fetch('/api/setup/status');
+        const d = await res.json();
+        const el = document.getElementById('micEngineStatus');
+        const btn = document.getElementById('installMicBtn');
+        if (el) {
+          el.textContent = d.micDepsReady ? 'Ready (Installed)' : (d.installingMic ? 'Installing...' : 'Not Installed');
+          el.style.color = d.micDepsReady ? 'var(--teal)' : 'var(--warn)';
+        }
+        if (btn) btn.disabled = Boolean(d.installingMic);
+      } catch {}
+    }
+
+    async function installMicEngine() {
+      const msg = document.getElementById('micInstallMsg');
+      if (msg) msg.textContent = 'Starting pip install...';
+      renderSetupState(await post('/api/setup/install-mic'));
+    }
+
     function renderPrefs(p) {
       confirmGoLive = p.confirmGoLive !== false;
       dualOutput = Boolean(p.dualOutput);
@@ -1356,6 +1417,8 @@
     }
     async function connectSsn() { renderSsn(await post('/api/ssn/connect', { url: document.getElementById('ssnWsUrl').value })); }
     async function disconnectSsn() { renderSsn(await post('/api/ssn/disconnect')); }
+    async function connectTwitchChat() { renderChatBridge(await post('/api/chat/twitch/connect', { channel: document.getElementById('twitchChannelInput').value })); }
+    async function disconnectTwitchChat() { renderChatBridge(await post('/api/chat/twitch/disconnect')); }
     async function saveAiConfig() {
       const res = await post('/api/ai/config', {
         provider: document.getElementById('aiProvider').value,
@@ -1399,6 +1462,8 @@
         renderAi(payload.ai);
         renderMic(payload.mic);
         renderSsn(payload.ssn);
+        renderChatBridge(payload.chatBridge);
+        renderSetupState(payload.setup);
         renderDestinations(payload.destinations);
         renderMultistream(payload.multistream);
         renderStandalone(payload.standalone);
@@ -1420,6 +1485,8 @@
       }
       else if (event === 'mic_state') renderMic(payload);
       else if (event === 'ssn_state') renderSsn(payload);
+      else if (event === 'chat_bridge') renderChatBridge(payload);
+      else if (event === 'setup_state') renderSetupState(payload);
       else if (event === 'preferences') renderPrefs(payload);
       else if (event === 'chat_message') appendMessage(payload);
       else if (event === 'pinned_message') document.getElementById('clearPinBtn').style.display = payload ? 'inline-block' : 'none';

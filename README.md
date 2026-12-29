@@ -80,17 +80,19 @@ flowchart LR
 
 ## Quick Start
 
-1. **Install & Launch:**
+1. **1-Click Install & Launch (Windows):**
+   Double-click **`Install-LiveGoblin.cmd`** (installs Node dependencies, sets up the CPU AI Mic Engine `faster-whisper` + `sounddevice`, creates a Desktop shortcut, and launches LiveGoblin).
+   Or manually:
    ```powershell
    git clone https://github.com/ShahzadaYT/livegoblin.git
    cd livegoblin
    npm install
-   pip install faster-whisper sounddevice
    npm start
    ```
-   Or double-click **`Launch-LiveGoblin.cmd`** to open LiveGoblin in a clean standalone app window.
-2. **Go Live (No OBS Required):**
-   - Open **Multistream**, add your Twitch / YouTube / Kick stream keys, keep **Built-In Standalone** selected, and click **Go Live to All Enabled**.
+   *(You can also install/check the AI Mic Engine anytime inside **Settings → Audio & Mic → Install AI Mic Engine**.)*
+2. **Connect Live Chat & Go Live (No OBS or External Apps Required):**
+   - Open **Multistream**, enter your Twitch channel under **Live Chat Connections** and click **Connect Live Chat** (zero OAuth/extensions needed).
+   - Add your Twitch / YouTube / Kick stream keys, keep **Built-In Standalone** selected, and click **Go Live to All Enabled**.
 3. *(Optional)* **Want OBS Multi-Layer Scenes & Overlays?**
    - Enable **Tools → WebSocket Server Settings** in OBS Studio, click **Connect OBS**, and add Browser Sources:
      - **16:9 PC:** `http://127.0.0.1:8787/overlay?layout=16x9`

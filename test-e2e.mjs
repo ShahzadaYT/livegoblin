@@ -117,7 +117,14 @@ async function main() {
       assert.ok(home.text.includes('Auto-Optimize'));
       assert.ok(home.text.includes('stageOv16'));
       assert.ok(home.text.includes('stageOv9'));
+      assert.ok(home.text.includes('Connect Live Chat'));
+      assert.ok(home.text.includes('Install AI Mic Engine'));
       assert.ok(!home.text.includes('Launch OBS Backend'));
+      const setupSt = await req('/api/setup/status');
+      assert.equal(setupSt.status, 200);
+      assert.equal(setupSt.json.micDepsReady, true);
+      const badTw = await req('/api/chat/twitch/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"channel":""}' });
+      assert.equal(badTw.status, 400);
       const ov16 = await req('/overlay?layout=16x9');
       const ov9 = await req('/overlay?layout=9x16');
       assert.equal(ov16.status, 200);
