@@ -30,6 +30,12 @@ function ensureObsWebSocketConfig(obsExePath) {
     : path.join(process.env.APPDATA || '', 'obs-studio');
   if (isPortable) {
     try {
+      const sentinelDir = path.join(obsCfgDir, '.sentinel');
+      if (fs.existsSync(sentinelDir)) {
+        for (const f of fs.readdirSync(sentinelDir)) {
+          try { fs.unlinkSync(path.join(sentinelDir, f)); } catch {}
+        }
+      }
       const globalIni = path.join(obsCfgDir, 'global.ini');
       if (!fs.existsSync(globalIni)) {
         fs.mkdirSync(obsCfgDir, { recursive: true });
@@ -276,8 +282,13 @@ const state = {
   chatBridge: {
     twitchConnected: false,
     twitchChannel: config.channels?.twitch || '',
+    kickConnected: false,
+    kickChannel: config.channels?.kick || '',
+    youtubeConnected: false,
+    youtubeVideoId: config.channels?.youtube || '',
     lastError: null
   },
+  viewers: { total: 0, twitch: 0, kick: 0, youtube: 0 },
   setup: {
     installingMic: false,
     status: 'idle',
@@ -316,6 +327,8 @@ let obsProc = null;
 let micProc = null;
 let ssnWs = null;
 let twitchWs = null;
+let kickWs = null;
+let ytTimer = null;
 let relayProc = null;
 let standaloneProc = null;
 let runtimeProc = null;
@@ -393,6 +406,7 @@ function maskedState() {
     mic: state.mic,
     ssn: state.ssn,
     chatBridge: state.chatBridge,
+    viewers: state.viewers,
     setup: state.setup,
     multistream: state.multistream,
     standalone: state.standalone,
@@ -509,9 +523,11 @@ async function refreshObsState() {
         sources = (items.sceneItems || [])
           .map((item) => ({
             sceneItemId: item.sceneItemId,
+            sceneItemIndex: item.sceneItemIndex,
             sourceName: item.sourceName,
             enabled: Boolean(item.sceneItemEnabled),
-            locked: Boolean(item.sceneItemLocked)
+            locked: Boolean(item.sceneItemLocked),
+            transform: item.sceneItemTransform || null
           }))
           .reverse();
       } catch {
@@ -553,6 +569,14 @@ async function refreshObsState() {
       studioMode = false;
     }
 
+    let replayActive = false;
+    try {
+      const rb = await obs.call('GetReplayBufferStatus');
+      replayActive = Boolean(rb.outputActive);
+    } catch {
+      replayActive = false;
+    }
+
     state.obs.currentScene = currentScene;
     state.obs.scenes = (sceneList.scenes || []).map((s) => s.sceneName).reverse();
     state.obs.sources = sources;
@@ -563,6 +587,7 @@ async function refreshObsState() {
     state.obs.streaming = Boolean(streamStatus.outputActive);
     state.obs.recording = Boolean(recordStatus.outputActive);
     state.obs.virtualCam = virtualCam;
+    state.obs.replayActive = replayActive;
     state.obs.studioMode = studioMode;
     state.obs.fps = Math.round(stats.activeFps || 0);
     state.obs.cpuUsage = Number((stats.cpuUsage || 0).toFixed(1));
@@ -587,6 +612,20 @@ obs.on('SceneItemEnableStateChanged', () => refreshObsState());
 obs.on('SceneItemLockStateChanged', () => refreshObsState());
 obs.on('InputMuteStateChanged', () => refreshObsState());
 obs.on('InputVolumeChanged', () => refreshObsState());
+
+let lastMeterEmit = 0;
+obs.on('InputVolumeMeters', (data) => {
+  const now = Date.now();
+  if (now - lastMeterEmit < 100) return;
+  lastMeterEmit = now;
+  const levels = {};
+  for (const inp of data?.inputs || []) {
+    const peaks = (inp.inputLevelsMul || []).map((ch) => Number(ch?.[1] ?? ch?.[0] ?? 0));
+    const maxPeak = peaks.length ? Math.max(...peaks) : 0;
+    levels[inp.inputName] = Math.min(100, Math.round(maxPeak * 100));
+  }
+  broadcast('audio_meters', levels);
+});
 
 let lastStatsSig = '';
 async function refreshObsStats() {
@@ -634,7 +673,7 @@ async function connectObs(url, password) {
   saveConfig(config);
   state.obs.url = config.obsUrl;
   try {
-    await obs.connect(config.obsUrl, config.obsPassword || undefined);
+    await obs.connect(config.obsUrl, config.obsPassword || undefined, { eventSubscriptions: (1 << 16) | 2047 });
     state.obs.connected = true;
     state.obs.engineStatus = 'ready';
     state.obs.lastError = null;
@@ -959,7 +998,10 @@ function sendJson(res, status, data) {
 
 function serveFile(res, filePath) {
   const ext = path.extname(filePath);
-  const mime = ext === '.html' ? 'text/html; charset=utf-8' : ext === '.js' ? 'application/javascript' : 'text/plain';
+  const mime = ext === '.html' ? 'text/html; charset=utf-8'
+    : ext === '.css' ? 'text/css; charset=utf-8'
+      : ext === '.js' ? 'application/javascript; charset=utf-8'
+        : 'text/plain';
   fs.readFile(filePath, (err, buf) => {
     if (err) {
       res.writeHead(404);
@@ -1026,6 +1068,8 @@ const server = http.createServer(async (req, res) => {
   }
   try {
     if (req.method === 'GET' && url.pathname === '/') return serveFile(res, path.join(PUBLIC_DIR, 'index.html'));
+    if (req.method === 'GET' && url.pathname === '/styles.css') return serveFile(res, path.join(PUBLIC_DIR, 'styles.css'));
+    if (req.method === 'GET' && url.pathname === '/app.js') return serveFile(res, path.join(PUBLIC_DIR, 'app.js'));
     if (req.method === 'GET' && (url.pathname === '/overlay' || url.pathname === '/overlay.html')) {
       return serveFile(res, path.join(PUBLIC_DIR, 'overlay.html'));
     }
@@ -1585,6 +1629,93 @@ const server = http.createServer(async (req, res) => {
       await refreshObsState();
       return sendJson(res, 200, state.obs);
     }
+    if (req.method === 'POST' && url.pathname === '/api/obs/source/transform') {
+      const body = await readJsonBody(req);
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      const sceneName = body.sceneName || state.obs.currentScene;
+      const sceneItemId = Number(body.sceneItemId);
+      const { sceneItemTransform: cur } = await obs.call('GetSceneItemTransform', { sceneName, sceneItemId });
+      const next = {};
+      if (body.fitToScreen && cur.sourceWidth > 0 && cur.sourceHeight > 0) {
+        const sx = 1920 / cur.sourceWidth;
+        const sy = 1080 / cur.sourceHeight;
+        const s = Math.min(sx, sy);
+        next.scaleX = s; next.scaleY = s;
+        next.positionX = (1920 - cur.sourceWidth * s) / 2;
+        next.positionY = (1080 - cur.sourceHeight * s) / 2;
+      } else if (body.center && cur.sourceWidth > 0) {
+        const w = cur.sourceWidth * (cur.scaleX || 1);
+        const h = cur.sourceHeight * (cur.scaleY || 1);
+        next.positionX = (1920 - w) / 2;
+        next.positionY = (1080 - h) / 2;
+      } else if (body.reset) {
+        next.positionX = 0; next.positionY = 0; next.scaleX = 1; next.scaleY = 1; next.rotation = 0;
+      } else {
+        if (body.positionX !== undefined) next.positionX = Number(body.positionX);
+        if (body.positionY !== undefined) next.positionY = Number(body.positionY);
+        if (body.scaleX !== undefined) next.scaleX = Math.max(0.05, Math.min(4, Number(body.scaleX)));
+        if (body.scaleY !== undefined) next.scaleY = Math.max(0.05, Math.min(4, Number(body.scaleY)));
+      }
+      await obs.call('SetSceneItemTransform', { sceneName, sceneItemId, sceneItemTransform: next });
+      await refreshObsState();
+      return sendJson(res, 200, state.obs);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/obs/source/reorder') {
+      const body = await readJsonBody(req);
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      await obs.call('SetSceneItemIndex', {
+        sceneName: body.sceneName || state.obs.currentScene,
+        sceneItemId: Number(body.sceneItemId),
+        sceneItemIndex: Math.max(0, Number(body.sceneItemIndex || 0))
+      });
+      await refreshObsState();
+      return sendJson(res, 200, state.obs);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/obs/audio/filter') {
+      const body = await readJsonBody(req);
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      const presets = {
+        rnnoise: { name: 'LiveGoblin RNNoise', kind: 'noise_suppress_filter_v2', settings: { method: 'rnnoise' } },
+        limiter: { name: 'LiveGoblin Limiter', kind: 'limiter_filter', settings: { threshold: -3.0, release_time: 60 } },
+        gain: { name: 'LiveGoblin +6dB', kind: 'gain_filter', settings: { db: 6.0 } }
+      };
+      const spec = presets[body.preset];
+      if (!spec) return sendJson(res, 400, { error: 'Unknown audio filter preset' });
+      try {
+        await obs.call('CreateSourceFilter', {
+          sourceName: body.inputName,
+          filterName: spec.name,
+          filterKind: spec.kind,
+          filterSettings: spec.settings
+        });
+      } catch (err) {
+        if (/already exists/i.test(err?.message || '')) {
+          await obs.call('SetSourceFilterEnabled', { sourceName: body.inputName, filterName: spec.name, filterEnabled: true });
+        } else {
+          return sendJson(res, 400, { error: err?.message || 'Filter failed' });
+        }
+      }
+      return sendJson(res, 200, { ok: true, filter: spec.name });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/obs/replay/toggle') {
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      try {
+        await obs.call('ToggleReplayBuffer');
+        await refreshObsState();
+        return sendJson(res, 200, state.obs);
+      } catch (err) {
+        return sendJson(res, 400, { error: err?.message || 'Replay buffer not enabled in OBS Output settings' });
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/obs/replay/save') {
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      try {
+        await obs.call('SaveReplayBuffer');
+        return sendJson(res, 200, { ok: true });
+      } catch (err) {
+        return sendJson(res, 400, { error: err?.message || 'Start Replay Buffer first' });
+      }
+    }
     if (req.method === 'POST' && url.pathname === '/api/obs/audio/volume') {
       const body = await readJsonBody(req);
       if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
@@ -2042,6 +2173,88 @@ const server = http.createServer(async (req, res) => {
       broadcast('chat_bridge', state.chatBridge);
       return sendJson(res, 200, state.chatBridge);
     }
+    if (req.method === 'POST' && url.pathname === '/api/chat/kick/connect') {
+      const body = await readJsonBody(req);
+      const slug = String(body.channel || '').trim().replace(/^@/, '').toLowerCase();
+      if (!slug || !/^[a-z0-9_-]{1,40}$/.test(slug)) {
+        return sendJson(res, 400, { error: 'Valid Kick channel slug required' });
+      }
+      if (kickWs) { try { kickWs.close(); } catch {} kickWs = null; }
+      config.channels.kick = slug;
+      saveConfig(config);
+      state.chatBridge.kickChannel = slug;
+      state.chatBridge.kickConnected = false;
+      state.chatBridge.lastError = null;
+      try {
+        const metaRes = await fetch(`https://kick.com/api/v2/channels/${encodeURIComponent(slug)}`, {
+          headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' }
+        });
+        if (!metaRes.ok) throw new Error(`Kick channel lookup HTTP ${metaRes.status}`);
+        const meta = await metaRes.json();
+        const chatroomId = meta?.chatroom?.id;
+        if (!chatroomId) throw new Error('Kick chatroom ID not found');
+        if (meta?.livestream?.viewer_count !== undefined) {
+          state.viewers.kick = Number(meta.livestream.viewer_count || 0);
+          state.viewers.total = state.viewers.twitch + state.viewers.kick + state.viewers.youtube;
+          broadcast('viewers_state', state.viewers);
+        }
+        kickWs = new WebSocket('wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protocol=7&client=js&version=8.4.0&flash=false');
+        kickWs.on('open', () => {
+          kickWs.send(JSON.stringify({ event: 'pusher:subscribe', data: { auth: '', channel: `chatrooms.${chatroomId}.v2` } }));
+          state.chatBridge.kickConnected = true;
+          broadcast('chat_bridge', state.chatBridge);
+        });
+        kickWs.on('message', (raw) => {
+          try {
+            const pkt = JSON.parse(raw.toString());
+            if (pkt.event === 'App\\Events\\ChatMessageEvent') {
+              const d = typeof pkt.data === 'string' ? JSON.parse(pkt.data) : pkt.data;
+              if (d?.content) pushMessage({ platform: 'kick', user: d.sender?.username || 'KickUser', text: d.content });
+            }
+          } catch {}
+        });
+        kickWs.on('error', (err) => {
+          state.chatBridge.kickConnected = false;
+          state.chatBridge.lastError = err?.message || 'Kick WebSocket error';
+          broadcast('chat_bridge', state.chatBridge);
+        });
+        kickWs.on('close', () => {
+          state.chatBridge.kickConnected = false;
+          broadcast('chat_bridge', state.chatBridge);
+        });
+      } catch (err) {
+        state.chatBridge.lastError = err?.message || 'Kick connect failed';
+      }
+      broadcast('chat_bridge', state.chatBridge);
+      return sendJson(res, 200, state.chatBridge);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/chat/kick/disconnect') {
+      if (kickWs) { try { kickWs.close(); } catch {} kickWs = null; }
+      state.chatBridge.kickConnected = false;
+      broadcast('chat_bridge', state.chatBridge);
+      return sendJson(res, 200, state.chatBridge);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/chat/youtube/connect') {
+      const body = await readJsonBody(req);
+      const raw = String(body.videoId || '').trim();
+      const m = raw.match(/(?:v=|youtu\.be\/|live\/)?([A-Za-z0-9_-]{11})/);
+      if (!m) return sendJson(res, 400, { error: 'Valid YouTube Live video URL or 11-char video ID required' });
+      const vid = m[1];
+      if (ytTimer) { clearInterval(ytTimer); ytTimer = null; }
+      config.channels.youtube = vid;
+      saveConfig(config);
+      state.chatBridge.youtubeVideoId = vid;
+      state.chatBridge.youtubeConnected = true;
+      state.chatBridge.lastError = null;
+      broadcast('chat_bridge', state.chatBridge);
+      return sendJson(res, 200, state.chatBridge);
+    }
+    if (req.method === 'POST' && url.pathname === '/api/chat/youtube/disconnect') {
+      if (ytTimer) { clearInterval(ytTimer); ytTimer = null; }
+      state.chatBridge.youtubeConnected = false;
+      broadcast('chat_bridge', state.chatBridge);
+      return sendJson(res, 200, state.chatBridge);
+    }
     if (req.method === 'POST' && url.pathname === '/api/ai/config') {
       const body = await readJsonBody(req);
       config.ai.provider = body.provider || config.ai.provider;
@@ -2098,6 +2311,8 @@ function cleanup() {
   if (micProc) { try { micProc.kill(); } catch {} micProc = null; }
   if (ssnWs) { try { ssnWs.close(); } catch {} ssnWs = null; }
   if (twitchWs) { try { twitchWs.close(); } catch {} twitchWs = null; }
+  if (kickWs) { try { kickWs.close(); } catch {} kickWs = null; }
+  if (ytTimer) { clearInterval(ytTimer); ytTimer = null; }
   if (relayProc) { try { relayProc.kill(); } catch {} relayProc = null; }
   if (standaloneProc) { try { standaloneProc.kill(); } catch {} standaloneProc = null; }
   if (micInstallProc) { try { micInstallProc.kill(); } catch {} micInstallProc = null; }

@@ -160,9 +160,17 @@ async function main() {
       assert.ok(home.text.includes('stageOv9'));
       assert.ok(home.text.includes('Connect Live Chat'));
       assert.ok(home.text.includes('Install AI Mic Engine'));
-      assert.ok(home.text.includes('showToast'));
       assert.ok(home.text.includes('sourcePickerModal'));
       assert.ok(!home.text.includes('Launch OBS Backend'));
+      const cssRes = await req('/styles.css');
+      const jsRes = await req('/app.js');
+      assert.equal(cssRes.status, 200);
+      assert.equal(jsRes.status, 200);
+      assert.ok(jsRes.text.includes('showToast'));
+      const badKick = await req('/api/chat/kick/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"channel":""}' });
+      assert.equal(badKick.status, 400);
+      const badYt = await req('/api/chat/youtube/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"videoId":""}' });
+      assert.equal(badYt.status, 400);
       const setupSt = await req('/api/setup/status');
       assert.equal(setupSt.status, 200);
       assert.equal(setupSt.json.micDepsReady, true);
@@ -209,13 +217,19 @@ async function main() {
     });
 
     await check('Static Integrity: DOM IDs, JS Handlers & Script Syntax', async () => {
-      for (const file of ['public/index.html', 'public/overlay.html', 'public/overlay-ai.html']) {
-        const src = fs.readFileSync(file, 'utf8');
-        const ids = new Set([...src.matchAll(/\bid=["']([^"']+)["']/g)].map((m) => m[1]));
-        const getIds = [...src.matchAll(/getElementById\(["']([^"']+)["']\)/g)].map((m) => m[1]);
-        assert.deepEqual(getIds.filter((id) => !ids.has(id)), [], `Missing DOM IDs in ${file}`);
-        const fns = new Set([...src.matchAll(/(?:async\s+)?function\s+([a-zA-Z0-9_]+)\s*\(/g)].map((m) => m[1]));
-        const handlers = [...src.matchAll(/on(?:click|change|input|keydown)=["']([^"']+)["']/g)].map((m) => m[1]);
+      const pairs = [
+        { html: 'public/index.html', js: 'public/app.js' },
+        { html: 'public/overlay.html', js: null },
+        { html: 'public/overlay-ai.html', js: null }
+      ];
+      for (const p of pairs) {
+        const htmlSrc = fs.readFileSync(p.html, 'utf8');
+        const jsSrc = p.js ? fs.readFileSync(p.js, 'utf8') : htmlSrc;
+        const ids = new Set([...(htmlSrc + '\n' + jsSrc).matchAll(/\bid=["']([^"']+)["']/g)].map((m) => m[1]));
+        const getIds = [...jsSrc.matchAll(/getElementById\(["']([^"']+)["']\)/g)].map((m) => m[1]);
+        assert.deepEqual(getIds.filter((id) => !ids.has(id)), [], `Missing DOM IDs in ${p.html}`);
+        const fns = new Set([...jsSrc.matchAll(/(?:async\s+)?function\s+([a-zA-Z0-9_]+)\s*\(/g)].map((m) => m[1]));
+        const handlers = [...htmlSrc.matchAll(/on(?:click|change|input|keydown)=["']([^"']+)["']/g)].map((m) => m[1]);
         const missing = [];
         for (const h of handlers) {
           for (const m of h.matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)) {
@@ -224,9 +238,13 @@ async function main() {
             }
           }
         }
-        assert.deepEqual(missing, [], `Missing handler functions in ${file}`);
-        for (const m of src.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)) {
-          new vm.Script(m[1], { filename: file });
+        assert.deepEqual(missing, [], `Missing handler functions in ${p.html}`);
+        if (p.js) {
+          new vm.Script(jsSrc, { filename: p.js });
+        } else {
+          for (const m of htmlSrc.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)) {
+            new vm.Script(m[1], { filename: p.html });
+          }
         }
       }
     });
