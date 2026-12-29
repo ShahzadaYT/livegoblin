@@ -147,6 +147,11 @@
         <button class="tab-btn" onclick="switchView('multi', this)">Multistream</button>
       </div>
       <div class="row">
+        <div class="seg" title="Active Streaming Engine">
+          <button id="engStandaloneBtn" class="active" onclick="setEngineMode('standalone')">Standalone (GPU)</button>
+          <button id="engObsBtn" onclick="setEngineMode('obs')">OBS Pro</button>
+        </div>
+        <button class="btn-teal" onclick="openWizard()">Auto-Optimize</button>
         <button id="gameSwitch" class="switch-pill" title="Game Mode (zero-blur overlay &amp; lighter preview polling)" onclick="toggleGameMode()">
           <span>Game Mode</span>
           <span class="switch-track"><span class="switch-knob"></span></span>
@@ -542,7 +547,10 @@
       </div>
       <div class="modal-body">
         <div id="pane-general" class="set-pane active">
-          <h3 style="margin:0">OBS Backend &amp; Safety</h3>
+          <h3 style="margin:0">Hardware &amp; Speed Auto-Optimizer</h3>
+          <p style="color:var(--muted);margin:0">Detect your CPU, GPU NVENC, monitor resolution, and real upload speed to apply optimal stream settings.</p>
+          <button class="btn-teal" onclick="closeSettings(); openWizard();">Run Auto-Optimize Wizard</button>
+          <h3 style="margin:8px 0 0">OBS Backend &amp; Safety</h3>
           <label>OBS WebSocket URL <input id="obsUrl" value="ws://127.0.0.1:4455" /></label>
           <label>OBS WebSocket Password <input id="obsPass" type="password" placeholder="Leave blank if disabled" /></label>
           <div class="row">
@@ -634,11 +642,34 @@
     </div>
   </div>
 
+  <!-- Auto-Optimize Wizard Modal -->
+  <div id="wizardModal" class="modal-bg">
+    <div class="modal" style="grid-template-columns:1fr;height:auto;max-height:88vh">
+      <div class="modal-head">
+        <span>Auto-Optimize Setup Wizard (Hardware + Speed Test)</span>
+        <button class="mini-btn" onclick="closeWizard()">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="wizLoading" style="color:var(--teal);font-weight:600">Detecting hardware &amp; running upload speed test...</div>
+        <div id="wizResults" style="display:none;flex-direction:column;gap:12px">
+          <div class="msg"><strong>Detected Hardware:</strong> <span id="wizHw"></span></div>
+          <div class="msg"><strong>Upload Speed:</strong> <span id="wizNet"></span></div>
+          <div class="msg ai"><strong>Recommended Settings:</strong> <span id="wizRec"></span></div>
+          <div class="row" style="justify-content:flex-end">
+            <button onclick="runWizardScan()">Re-Run Test</button>
+            <button class="btn-teal" onclick="applyWizard()">1-Click Apply Recommended Settings</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     const chatFeed = document.getElementById('chatFeed');
     const miniList = document.getElementById('miniList');
     let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, previewOn = true, previewTimer = null, volDebounce = null;
-    let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, verticalScene = 'Vertical Live (9:16)', mobileLayout = 'compact';
+    let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, engineMode = 'standalone', verticalScene = 'Vertical Live (9:16)', mobileLayout = 'compact';
+    let lastWizardData = null;
     const msgStore = new Map();
 
     function switchView(name, btn) {
@@ -665,9 +696,45 @@
     function applyDualUi() {
       document.getElementById('dualSwitch').classList.toggle('on', dualOutput);
       document.getElementById('gameSwitch').classList.toggle('on', gameMode);
+      document.getElementById('engStandaloneBtn').classList.toggle('active', engineMode === 'standalone');
+      document.getElementById('engObsBtn').classList.toggle('active', engineMode === 'obs');
+      const engSel = document.getElementById('multiEngineMode');
+      if (engSel) engSel.value = engineMode;
       document.getElementById('mobilePane').style.display = dualOutput ? 'flex' : 'none';
       document.getElementById('dualControls').style.display = dualOutput ? 'flex' : 'none';
       document.getElementById('stageLabel').textContent = dualOutput ? 'Dual Output (PC 16:9 + Mobile 9:16)' : 'PC 16:9';
+    }
+
+    async function setEngineMode(mode) {
+      renderPrefs(await post('/api/hub/preferences', { engineMode: mode }));
+    }
+
+    function openWizard() {
+      document.getElementById('wizardModal').classList.add('open');
+      runWizardScan();
+    }
+    function closeWizard() { document.getElementById('wizardModal').classList.remove('open'); }
+    async function runWizardScan() {
+      document.getElementById('wizLoading').style.display = 'block';
+      document.getElementById('wizResults').style.display = 'none';
+      const data = await (await fetch('/api/wizard/auto-optimize')).json();
+      lastWizardData = data;
+      const hw = data.hardware, rec = data.recommendation;
+      document.getElementById('wizHw').textContent = `${hw.cpuModel} (${hw.cpuCores} threads) · ${hw.ramGb} GB RAM · ${hw.display} · NVENC: ${hw.nvenc ? 'Yes' : 'No'} · OBS: ${hw.obsAvailable ? 'Ready' : 'Not installed'}`;
+      document.getElementById('wizNet').textContent = data.network.tested ? `${data.network.uploadMbps} Mbps measured` : 'Offline / blocked (using safe 12 Mbps baseline)';
+      document.getElementById('wizRec').textContent = `${rec.resolution} @ ${rec.fps} FPS · ${rec.bitrateKbps} kbps (${rec.encoder}) · Up to ${rec.maxPlatforms} platforms · Engine: ${rec.engineMode === 'obs' ? 'OBS Pro' : 'Standalone GPU'}`;
+      document.getElementById('wizLoading').style.display = 'none';
+      document.getElementById('wizResults').style.display = 'flex';
+    }
+    async function applyWizard() {
+      if (!lastWizardData) return;
+      const rec = lastWizardData.recommendation;
+      const res = await post('/api/wizard/apply', rec);
+      if (res.preferences) renderPrefs(res.preferences);
+      if (document.getElementById('stRes')) document.getElementById('stRes').value = rec.resolution;
+      if (document.getElementById('stFps')) document.getElementById('stFps').value = String(rec.fps);
+      closeWizard();
+      document.getElementById('aiStatus').textContent = `Applied ${rec.resolution}@${rec.fps} (${rec.bitrateKbps} kbps)!`;
     }
 
     async function toggleGameMode() {
@@ -1026,6 +1093,7 @@
       confirmGoLive = p.confirmGoLive !== false;
       dualOutput = Boolean(p.dualOutput);
       gameMode = Boolean(p.gameMode);
+      if (p.engineMode) engineMode = p.engineMode;
       if (p.verticalScene) verticalScene = p.verticalScene;
       if (p.mobileLayout) mobileLayout = p.mobileLayout;
       document.getElementById('prefConfirmLive').checked = confirmGoLive;
@@ -1055,8 +1123,20 @@
     function launchObs() { post('/api/obs/launch'); }
     function connectObs() { post('/api/obs/connect', { url: document.getElementById('obsUrl').value, password: document.getElementById('obsPass').value }); }
     function obsAction(action) { post('/api/obs/action', { action }); }
-    function handleGoLive() {
-      if (!obsConnected) return alert('Connect OBS first (Launch OBS Backend → Connect OBS).');
+    async function handleGoLive() {
+      if (engineMode === 'standalone') {
+        if (confirmGoLive && !confirm('Start Standalone GPU stream to all enabled destinations?')) return;
+        const res = await post('/api/standalone/start', {
+          resolution: document.getElementById('stRes')?.value || '1920x1080',
+          fps: Number(document.getElementById('stFps')?.value || 60),
+          encoder: 'h264_nvenc',
+          audioDevice: document.getElementById('stAudio')?.value || ''
+        });
+        if (res.error) alert(res.error);
+        else renderStandalone(res);
+        return;
+      }
+      if (!obsConnected) return alert('Connect OBS first (Launch OBS Backend → Connect OBS) or switch to Standalone (GPU) in the top bar.');
       if (confirmGoLive && !obsStreaming && !confirm('Start streaming live to your configured OBS destinations?')) return;
       obsAction('toggleStream');
     }

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -104,6 +105,8 @@ function loadConfig() {
       autoRecordOnLive: false,
       dualOutput: false,
       gameMode: false,
+      engineMode: 'standalone',
+      wizardCompleted: false,
       verticalScene: 'Vertical Live (9:16)',
       mobileLayout: 'compact'
     },
@@ -715,6 +718,35 @@ function detectPrimaryDisplay() {
   });
 }
 
+function checkNvencAvailable() {
+  return new Promise((resolve) => {
+    execFile('ffmpeg', ['-hide_banner', '-encoders'], { timeout: 4000 }, (_err, stdout, stderr) => {
+      resolve((String(stdout || '') + String(stderr || '')).includes('h264_nvenc'));
+    });
+  });
+}
+
+async function runUploadSpeedTest() {
+  try {
+    const payload = Buffer.alloc(1500 * 1024); // 1.5 MB test upload
+    const t0 = performance.now();
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    const res = await fetch('https://speed.cloudflare.com/__up', {
+      method: 'POST',
+      body: payload,
+      signal: ctrl.signal
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const sec = Math.max(0.05, (performance.now() - t0) / 1000);
+    const mbps = Number(((payload.length * 8) / (sec * 1_000_000)).toFixed(1));
+    return { uploadMbps: mbps, tested: true };
+  } catch {
+    return { uploadMbps: null, tested: false };
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
   if (req.method === 'POST' && req.headers.origin) {
@@ -938,13 +970,18 @@ const server = http.createServer(async (req, res) => {
       const bitrateKbps = Math.max(1500, Math.min(50000, Number(body.bitrateKbps || recommendedBitrateKbps(h, fps))));
       const encoder = body.encoder === 'libx264' ? 'libx264' : 'h264_nvenc';
       const audioDevice = String(body.audioDevice || '').replace(/["\r\n]/g, '').trim();
+      const disp = await detectPrimaryDisplay();
+      const nativeMatch = encoder === 'h264_nvenc' && w === disp.width && h === disp.height;
+      const filterGraph = nativeMatch
+        ? `ddagrab=framerate=${fps}:draw_mouse=1[v]`
+        : `ddagrab=framerate=${fps}:draw_mouse=1,hwdownload,format=bgra,scale=${w}:${h}:flags=fast_bilinear,format=yuv420p[v]`;
       const teeTargets = active
         .map((d) => `[f=flv:onfail=ignore]${d.server.replace(/\/$/, '')}/${d.key}`)
         .join('|');
       const args = [
         '-y',
         ...(audioDevice ? ['-f', 'dshow', '-i', `audio=${audioDevice}`] : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100']),
-        '-filter_complex', `ddagrab=framerate=${fps}:draw_mouse=1,hwdownload,format=bgra,scale=${w}:${h}:flags=fast_bilinear,format=yuv420p[v]`,
+        '-filter_complex', filterGraph,
         '-map', '[v]', '-map', '0:a',
         '-c:v', encoder,
         ...(encoder === 'libx264' ? ['-preset', 'veryfast'] : ['-preset', 'p4', '-tune', 'll', '-rc', 'cbr']),
@@ -977,6 +1014,77 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/system/display') {
       return sendJson(res, 200, await detectPrimaryDisplay());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/wizard/auto-optimize') {
+      const cpus = os.cpus() || [];
+      const [display, nvenc, netSpeed] = await Promise.all([
+        detectPrimaryDisplay(),
+        checkNvencAvailable(),
+        runUploadSpeedTest()
+      ]);
+      const uploadMbps = netSpeed.uploadMbps ?? 12;
+      let resolution = '1920x1080';
+      let fps = 60;
+      let bitrateKbps = 6000;
+      if (uploadMbps < 8) {
+        resolution = '1280x720';
+        fps = 30;
+        bitrateKbps = 3000;
+      } else if (uploadMbps < 14) {
+        resolution = '1920x1080';
+        fps = 60;
+        bitrateKbps = 5500;
+      }
+      const maxPlatforms = Math.max(1, Math.min(4, Math.floor(uploadMbps / 6) || 1));
+      const encoder = nvenc ? 'h264_nvenc' : 'libx264';
+      const engineMode = resolveObsPath() ? 'obs' : 'standalone';
+      return sendJson(res, 200, {
+        hardware: {
+          cpuModel: (cpus[0]?.model || 'Unknown CPU').trim(),
+          cpuCores: cpus.length,
+          ramGb: Math.round(os.totalmem() / (1024 ** 3)),
+          display: `${display.width}x${display.height}`,
+          nvenc,
+          obsAvailable: Boolean(resolveObsPath())
+        },
+        network: netSpeed,
+        recommendation: {
+          resolution,
+          fps,
+          bitrateKbps,
+          encoder,
+          maxPlatforms,
+          engineMode
+        }
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/wizard/apply') {
+      const body = await readJsonBody(req);
+      if (body.engineMode && ['standalone', 'obs'].includes(body.engineMode)) {
+        config.preferences.engineMode = body.engineMode;
+      }
+      config.preferences.wizardCompleted = true;
+      saveConfig(config);
+      if (body.resolution && /^\d+x\d+$/.test(body.resolution)) state.standalone.resolution = body.resolution;
+      if (body.fps) state.standalone.fps = Number(body.fps);
+      if (body.encoder) state.standalone.encoder = body.encoder;
+      if (state.obs.connected && !state.obs.streaming && !state.obs.recording && body.resolution) {
+        const [ow, oh] = String(body.resolution).split('x').map(Number);
+        const disp = await detectPrimaryDisplay();
+        try {
+          await obs.call('SetVideoSettings', {
+            baseWidth: disp.width,
+            baseHeight: disp.height,
+            outputWidth: ow,
+            outputHeight: oh,
+            fpsNumerator: Number(body.fps || 60),
+            fpsDenominator: 1
+          });
+        } catch {}
+      }
+      broadcast('preferences', config.preferences);
+      broadcast('standalone_state', state.standalone);
+      return sendJson(res, 200, { ok: true, preferences: config.preferences, standalone: state.standalone });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/obs/launch') return sendJson(res, 200, await launchObsBackend());
@@ -1219,6 +1327,8 @@ const server = http.createServer(async (req, res) => {
       if (body.confirmGoLive !== undefined) config.preferences.confirmGoLive = Boolean(body.confirmGoLive);
       if (body.autoRecordOnLive !== undefined) config.preferences.autoRecordOnLive = Boolean(body.autoRecordOnLive);
       if (body.dualOutput !== undefined) config.preferences.dualOutput = Boolean(body.dualOutput);
+      if (body.engineMode && ['standalone', 'obs'].includes(body.engineMode)) config.preferences.engineMode = body.engineMode;
+      if (body.wizardCompleted !== undefined) config.preferences.wizardCompleted = Boolean(body.wizardCompleted);
       if (body.gameMode !== undefined) {
         config.preferences.gameMode = Boolean(body.gameMode);
         resetStatsTimer();

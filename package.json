@@ -4,7 +4,8 @@
   "description": "LiveGoblin: Compact $0/month OBS Control Hub, Zero-Reencode Multistreamer, Unified Chat & AI Crew Overlay",
   "type": "module",
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "test": "node test-e2e.mjs"
   },
   "dependencies": {
     "obs-websocket-js": "^5.0.6",

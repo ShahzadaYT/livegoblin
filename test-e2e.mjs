@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+
+const PORT = 8788;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+async function req(path, opts = {}) {
+  const res = await fetch(`${BASE}${path}`, opts);
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  return { status: res.status, text, json };
+}
+
+function runCmd(cmd, args) {
+  return new Promise((resolve) => {
+    const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    p.stdout.on('data', (c) => { out += c.toString(); });
+    p.stderr.on('data', (c) => { out += c.toString(); });
+    p.on('close', (code) => resolve({ code, out }));
+  });
+}
+
+async function main() {
+  const srv = spawn('node', ['server.mjs'], {
+    env: { ...process.env, PORT: String(PORT) },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+
+  // Wait for server listen
+  for (let i = 0; i < 20; i++) {
+    try {
+      const r = await req('/api/health');
+      if (r.status === 200) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+
+  let passed = 0;
+  const check = (name, fn) => fn().then(() => { passed += 1; console.log(`PASS: ${name}`); });
+
+  try {
+    await check('Health & Memory (<120 MB)', async () => {
+      const r = await req('/api/health');
+      assert.equal(r.status, 200);
+      assert.equal(r.json.ok, true);
+      assert.ok(r.json.memoryMb < 120, `Expected RAM < 120 MB, got ${r.json.memoryMb}`);
+      assert.equal(r.json.ffmpegAvailable, true);
+    });
+
+    await check('Auto-Optimizer Wizard (Hardware + Speed Test + Apply)', async () => {
+      const r = await req('/api/wizard/auto-optimize');
+      assert.equal(r.status, 200);
+      assert.ok(r.json.hardware.cpuCores >= 2);
+      assert.ok(r.json.hardware.ramGb >= 4);
+      assert.ok(r.json.recommendation.resolution);
+      const ap = await req('/api/wizard/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(r.json.recommendation)
+      });
+      assert.equal(ap.status, 200);
+      assert.equal(ap.json.preferences.wizardCompleted, true);
+    });
+
+    await check('Engine A: Standalone Audio Devices & Validation', async () => {
+      const au = await req('/api/standalone/audio-devices');
+      assert.equal(au.status, 200);
+      assert.ok(Array.isArray(au.json.devices));
+      const st = await req('/api/standalone/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      assert.equal(st.status, 400);
+    });
+
+    await check('Engine A: Direct GPU ddagrab -> h264_nvenc 2s Hardware Encode', async () => {
+      const res = await runCmd('ffmpeg', [
+        '-y', '-filter_complex', 'ddagrab=framerate=60:draw_mouse=1', '-t', '2',
+        '-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', '-b:v', '6000k', '-f', 'null', '-'
+      ]);
+      assert.equal(res.code, 0, `FFmpeg exited ${res.code}: ${res.out.slice(-200)}`);
+    });
+
+    await check('Engine B: OBS Runtime Status, Plugins & Disconnected Guard', async () => {
+      const rt = await req('/api/runtime/status');
+      assert.equal(rt.status, 200);
+      const pl = await req('/api/obs/plugins');
+      assert.equal(pl.status, 200);
+      const act = await req('/api/obs/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"action":"toggleStream"}' });
+      assert.equal(act.status, 400);
+    });
+
+    await check('Security: CSRF Origin Guard, RTMP Validation & Key Masking', async () => {
+      const csrf = await req('/api/ai/trigger', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+        body: '{"force":true}'
+      });
+      assert.equal(csrf.status, 403);
+      const badUrl = await req('/api/multistream/destinations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"platform":"custom","server":"http://bad.example","key":"abc"}'
+      });
+      assert.equal(badUrl.status, 400);
+      const badKey = await req('/api/multistream/destinations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{"platform":"twitch","server":"rtmp://live.twitch.tv/app","key":"bad|key"}'
+      });
+      assert.equal(badKey.status, 400);
+    });
+
+    await check('UI, Overlays, Widgets & AI Crew', async () => {
+      const home = await req('/');
+      assert.equal(home.status, 200);
+      assert.ok(home.text.includes('Standalone (GPU)'));
+      assert.ok(home.text.includes('Auto-Optimize'));
+      const ov16 = await req('/overlay?layout=16x9');
+      const ov9 = await req('/overlay?layout=9x16');
+      assert.equal(ov16.status, 200);
+      assert.equal(ov9.status, 200);
+      const tw = await req('/api/overlay/test-widgets', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      assert.equal(tw.status, 200);
+      const sp = await req('/api/ai/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"text":"Testing live mic context"}' });
+      assert.equal(sp.status, 200);
+      const ai = await req('/api/ai/trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"force":true}' });
+      assert.equal(ai.status, 200);
+    });
+
+    console.log(`\nALL ${passed} E2E CHECKS PASSED!`);
+  } finally {
+    srv.kill();
+  }
+}
+
+main().catch((err) => {
+  console.error('E2E FAILED:', err);
+  process.exit(1);
+});
