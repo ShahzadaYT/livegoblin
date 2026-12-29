@@ -115,6 +115,8 @@ async function main() {
       assert.equal(home.status, 200);
       assert.ok(home.text.includes('Standalone (GPU)'));
       assert.ok(home.text.includes('Auto-Optimize'));
+      assert.ok(home.text.includes('stageOv16'));
+      assert.ok(home.text.includes('stageOv9'));
       assert.ok(!home.text.includes('Launch OBS Backend'));
       const ov16 = await req('/overlay?layout=16x9');
       const ov9 = await req('/overlay?layout=9x16');

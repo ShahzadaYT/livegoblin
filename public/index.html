@@ -52,10 +52,11 @@
     .stage-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
     .stage-bar { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--panel-2); }
     .canvas-wrap { flex: 1; display: flex; align-items: center; justify-content: center; gap: 14px; background: #05070a; padding: 10px; min-height: 0; }
-    .preview-frame { background: #0c1118; border: 1px solid #1e293b; border-radius: 8px; overflow: hidden; display: grid; place-items: center; height: 100%; max-width: 100%; }
+    .preview-frame { position: relative; background: #0c1118; border: 1px solid #1e293b; border-radius: 8px; overflow: hidden; display: grid; place-items: center; height: 100%; max-width: 100%; }
     .preview-frame.r16x9 { aspect-ratio: 16 / 9; }
     .preview-frame.r9x16 { aspect-ratio: 9 / 16; }
     .preview-frame img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .stage-overlay-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: none; pointer-events: none; z-index: 3; background: transparent; }
     .placeholder { text-align: center; padding: 16px; color: var(--muted); max-width: 360px; }
     .placeholder h3 { margin: 0 0 6px; color: var(--text); font-size: 14px; }
 
@@ -141,29 +142,15 @@
     <header class="topbar">
       <div class="nav-left">
         <div class="brand"><div class="logo">LG</div> LiveGoblin</div>
-        <button class="tab-btn active" onclick="switchView('studio', this)">Editor</button>
-        <button class="tab-btn" onclick="switchView('widgets', this)">Overlays &amp; Widgets</button>
-        <button class="tab-btn" onclick="switchView('ai', this)">AI Crew</button>
+        <button class="tab-btn active" onclick="switchView('studio', this)">Studio</button>
+        <button class="tab-btn" onclick="switchView('widgets', this)">Overlays</button>
         <button class="tab-btn" onclick="switchView('multi', this)">Multistream</button>
+        <button class="tab-btn" onclick="switchView('ai', this)">AI Crew</button>
       </div>
       <div class="row">
-        <div class="seg" title="Active Streaming Engine">
-          <button id="engStandaloneBtn" class="active" onclick="setEngineMode('standalone')">Standalone (GPU)</button>
-          <button id="engObsBtn" onclick="setEngineMode('obs')">OBS Pro</button>
-        </div>
-        <button class="btn-teal" onclick="openWizard()">Auto-Optimize</button>
-        <button id="gameSwitch" class="switch-pill" title="Game Mode (zero-blur overlay &amp; lighter preview polling)" onclick="toggleGameMode()">
-          <span>Game Mode</span>
-          <span class="switch-track"><span class="switch-knob"></span></span>
-        </button>
         <button id="dualSwitch" class="switch-pill" title="Toggle Dual Output (PC 16:9 + Mobile 9:16)" onclick="toggleDualOutput()">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="13" height="10" rx="2"/><rect x="17" y="7" width="5" height="12" rx="1"/></svg>
           <span>Dual Output</span>
-          <span class="switch-track"><span class="switch-knob"></span></span>
-        </button>
-        <button id="studioSwitch" class="switch-pill" title="Toggle OBS Studio Mode" onclick="toggleStudioMode()">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
-          <span>Studio Mode</span>
           <span class="switch-track"><span class="switch-knob"></span></span>
         </button>
         <button onclick="openSettings()" style="display:inline-flex;align-items:center;gap:6px">
@@ -183,11 +170,12 @@
             <div class="stage-bar">
               <div class="row">
                 <button onclick="togglePreview()" id="previewToggleBtn">Preview: ON</button>
-                <span id="stageLabel" style="color:var(--muted);font-size:12px">PC 16:9</span>
+                <button onclick="toggleStageOverlay()" id="overlayToggleBtn">Overlay: ON</button>
+                <button class="mini-btn" onclick="popOutOverlay()" title="Open Overlay HUD in a separate window">Pop-Out HUD</button>
                 <button id="studioTransBtn" class="mini-btn" style="display:none" onclick="post('/api/obs/studio-transition')">Transition →</button>
               </div>
               <div class="row" id="dualControls" style="display:none">
-                <select id="verticalSceneSelect" title="Mobile 9:16 Scene" onchange="saveDualPrefs()"></select>
+                <select id="verticalSceneSelect" title="Mobile 9:16 Scene" style="display:none" onchange="saveDualPrefs()"></select>
                 <select id="mobileLayoutSelect" title="Mobile 9:16 Overlay Safe Zone" onchange="saveDualPrefs()">
                   <option value="compact">Mobile: Safe Compact</option>
                   <option value="split">Mobile: Split Cam/Game</option>
@@ -208,13 +196,15 @@
                     <h3 id="phTitle">Built-In GPU Engine Ready</h3>
                     <p id="phBody">DXGI Desktop Duplication + NVENC is active. Add destinations in <strong>Multistream</strong> and click <strong>Go Live</strong>.</p>
                   </div>
+                  <iframe id="stageOv16" class="stage-overlay-frame" src="/overlay?layout=16x9"></iframe>
                 </div>
               </div>
               <div id="mobilePane" class="canvas-pane" style="display:none">
                 <div class="canvas-tag"><span>Mobile · 9:16</span></div>
                 <div id="previewFrame2" class="preview-frame r9x16" style="height:calc(100% - 22px)">
                   <img id="previewImg2" style="display:none" alt="9:16 Preview" />
-                  <span id="dualPlaceholder" style="color:var(--muted);font-size:12px;padding:12px;text-align:center">Click "+ Setup 9:16 Scene" to create Vertical Live (9:16)</span>
+                  <span id="dualPlaceholder" style="color:var(--muted);font-size:12px;padding:12px;text-align:center">Vertical 9:16 Feed</span>
+                  <iframe id="stageOv9" class="stage-overlay-frame" src="/overlay?layout=9x16"></iframe>
                 </div>
               </div>
             </div>
@@ -284,15 +274,16 @@
             <div class="row">
               <button class="btn-teal" style="flex:1" onclick="triggerAi()">Trigger AI Banter</button>
               <button id="pauseBtn" onclick="togglePause()">Pause AI</button>
+              <button class="mini-btn" onclick="toggleSimForm()">Test Chat</button>
             </div>
-            <form id="simForm" class="row">
+            <form id="simForm" class="row" style="display:none">
               <select id="simPlatform" style="width:82px">
                 <option value="tiktok">TikTok</option>
                 <option value="twitch">Twitch</option>
                 <option value="youtube">YouTube</option>
               </select>
               <input id="simUser" value="Alex" style="width:68px" />
-              <input id="simText" placeholder="Test chat (or 1 / 2)..." style="flex:1;min-width:60px" />
+              <input id="simText" placeholder="Message (or 1 / 2)..." style="flex:1;min-width:60px" />
               <button type="submit">Send</button>
             </form>
             <div id="aiStatus" style="font-size:11px;color:var(--muted)"></div>
@@ -546,9 +537,24 @@
       </div>
       <div class="modal-body">
         <div id="pane-general" class="set-pane active">
-          <h3 style="margin:0">Hardware &amp; Speed Auto-Optimizer</h3>
-          <p style="color:var(--muted);margin:0">Detect your CPU, GPU NVENC, monitor resolution, and real upload speed to apply optimal stream settings.</p>
-          <button class="btn-teal" onclick="closeSettings(); openWizard();">Run Auto-Optimize Wizard</button>
+          <h3 style="margin:0">Streaming Engine &amp; Auto-Optimizer</h3>
+          <div class="row">
+            <div class="seg" title="Active Streaming Engine">
+              <button id="engStandaloneBtn" class="active" onclick="setEngineMode('standalone')">Standalone (GPU)</button>
+              <button id="engObsBtn" onclick="setEngineMode('obs')">OBS Pro</button>
+            </div>
+            <button class="btn-teal" onclick="closeSettings(); openWizard();">Auto-Optimize Wizard</button>
+          </div>
+          <div class="row">
+            <button id="gameSwitch" class="switch-pill" title="Game Mode (zero-blur overlay &amp; lighter preview polling)" onclick="toggleGameMode()">
+              <span>Game Mode</span>
+              <span class="switch-track"><span class="switch-knob"></span></span>
+            </button>
+            <button id="studioSwitch" class="switch-pill" title="Toggle OBS Studio Mode" onclick="toggleStudioMode()">
+              <span>Studio Mode</span>
+              <span class="switch-track"><span class="switch-knob"></span></span>
+            </button>
+          </div>
           <h3 style="margin:8px 0 0">Safety &amp; Recording</h3>
           <label class="row" style="flex-direction:row;align-items:center">
             <input id="prefConfirmLive" type="checkbox" checked /> Show confirmation dialog before going live
@@ -697,6 +703,21 @@
       btn.classList.add('active');
     }
 
+    let stageOverlayOn = true;
+    function toggleStageOverlay() {
+      stageOverlayOn = !stageOverlayOn;
+      document.getElementById('overlayToggleBtn').textContent = stageOverlayOn ? 'Overlay: ON' : 'Overlay: OFF';
+      document.getElementById('stageOv16').style.display = stageOverlayOn ? 'block' : 'none';
+      document.getElementById('stageOv9').style.display = stageOverlayOn ? 'block' : 'none';
+    }
+    function popOutOverlay() {
+      window.open(`/overlay?layout=${dualOutput ? '9x16' : '16x9'}`, 'LiveGoblinHUD', 'width=480,height=640');
+    }
+    function toggleSimForm() {
+      const f = document.getElementById('simForm');
+      f.style.display = f.style.display === 'none' ? 'flex' : 'none';
+    }
+
     function applyDualUi() {
       document.getElementById('dualSwitch').classList.toggle('on', dualOutput);
       document.getElementById('gameSwitch').classList.toggle('on', gameMode);
@@ -706,7 +727,6 @@
       if (engSel) engSel.value = engineMode;
       document.getElementById('mobilePane').style.display = dualOutput ? 'flex' : 'none';
       document.getElementById('dualControls').style.display = dualOutput ? 'flex' : 'none';
-      document.getElementById('stageLabel').textContent = dualOutput ? 'Dual Output (PC 16:9 + Mobile 9:16)' : 'PC 16:9';
       const pill = document.getElementById('stageEnginePill');
       const phTitle = document.getElementById('phTitle');
       const phBody = document.getElementById('phBody');
@@ -874,14 +894,19 @@
       document.getElementById('studioSwitch').classList.toggle('on', studioMode);
       document.getElementById('studioTransBtn').style.display = studioMode ? 'inline-block' : 'none';
       const vsSel = document.getElementById('verticalSceneSelect');
-      if (vsSel && obs.scenes?.length) {
-        vsSel.innerHTML = '';
-        obs.scenes.forEach((s) => {
-          const opt = document.createElement('option');
-          opt.value = s; opt.textContent = `9:16: ${s}`;
-          if (s === verticalScene) opt.selected = true;
-          vsSel.appendChild(opt);
-        });
+      if (vsSel) {
+        if (obs.scenes?.length) {
+          vsSel.style.display = 'inline-block';
+          vsSel.innerHTML = '';
+          obs.scenes.forEach((s) => {
+            const opt = document.createElement('option');
+            opt.value = s; opt.textContent = `9:16: ${s}`;
+            if (s === verticalScene) opt.selected = true;
+            vsSel.appendChild(opt);
+          });
+        } else {
+          vsSel.style.display = 'none';
+        }
       }
       applyDualUi();
       document.getElementById('statFps').textContent = obs.fps || 0;
