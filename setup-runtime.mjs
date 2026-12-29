@@ -60,9 +60,16 @@ async function main() {
     throw new Error('Extraction completed but obs64.exe was not found in runtime/obs/bin/64bit/.');
   }
 
-  // Enable portable mode and pre-configure OBS WebSocket v5 (no manual setup needed)
+  // Enable portable mode, suppress First-Run wizard & tray-minimize GUI, and pre-configure OBS WebSocket v5
   fs.writeFileSync(path.join(RUNTIME_DIR, 'portable_mode.txt'), '', 'utf8');
-  const wsDir = path.join(RUNTIME_DIR, 'config', 'obs-studio', 'plugin_config', 'obs-websocket');
+  const obsCfgDir = path.join(RUNTIME_DIR, 'config', 'obs-studio');
+  fs.mkdirSync(obsCfgDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(obsCfgDir, 'global.ini'),
+    '[General]\nFirstRun=true\nEnableAutoUpdates=false\n\n[BasicWindow]\nSysTrayEnabled=true\nSysTrayWhenStarted=true\nSysTrayMinimizeToTray=true\n',
+    'utf8'
+  );
+  const wsDir = path.join(obsCfgDir, 'plugin_config', 'obs-websocket');
   fs.mkdirSync(wsDir, { recursive: true });
   fs.writeFileSync(
     path.join(wsDir, 'config.json'),

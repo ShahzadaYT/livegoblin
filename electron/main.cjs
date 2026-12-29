@@ -8,6 +8,7 @@ const DEFAULT_PORT = Number(process.env.PORT || 8787);
 let activePort = DEFAULT_PORT;
 let serverProc = null;
 let mainWin = null;
+let isQuitting = false;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -78,6 +79,13 @@ async function startBackend() {
     stdio: 'ignore',
     windowsHide: true
   });
+  serverProc.on('exit', async () => {
+    serverProc = null;
+    if (!isQuitting && mainWin) {
+      const ok = await startBackend();
+      if (ok && mainWin) mainWin.loadURL(`http://127.0.0.1:${activePort}`);
+    }
+  });
   for (let i = 0; i < 40; i += 1) {
     if (await checkHealth(activePort)) return true;
     await new Promise((r) => setTimeout(r, 250));
@@ -115,6 +123,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
   if (serverProc) {
     try { serverProc.kill(); } catch {}
     serverProc = null;

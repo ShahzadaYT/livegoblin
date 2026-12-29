@@ -88,22 +88,26 @@
       micPill.textContent = `You (Mic): "${mic.lastTranscript}"`;
     }
 
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-    ws.onmessage = (ev) => {
-      const { event, payload } = JSON.parse(ev.data);
-      if (event === 'init') {
-        document.body.classList.toggle('game-mode', Boolean(payload.preferences?.gameMode));
-        const lastAi = [...(payload.messages || [])].reverse().find((m) => m.isAI);
-        if (lastAi) showBotMessage(lastAi);
-        if (payload.mic) showMic(payload.mic);
-      } else if (event === 'chat_message' && payload.isAI) {
-        showBotMessage(payload);
-      } else if (event === 'mic_state') {
-        showMic(payload);
-      } else if (event === 'preferences') {
-        document.body.classList.toggle('game-mode', Boolean(payload.gameMode));
-      }
-    };
+    function connectWs() {
+      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+      ws.onclose = () => { setTimeout(connectWs, 1500); };
+      ws.onmessage = (ev) => {
+        const { event, payload } = JSON.parse(ev.data);
+        if (event === 'init') {
+          document.body.classList.toggle('game-mode', Boolean(payload.preferences?.gameMode));
+          const lastAi = [...(payload.messages || [])].reverse().find((m) => m.isAI);
+          if (lastAi) showBotMessage(lastAi);
+          if (payload.mic) showMic(payload.mic);
+        } else if (event === 'chat_message' && payload.isAI) {
+          showBotMessage(payload);
+        } else if (event === 'mic_state') {
+          showMic(payload);
+        } else if (event === 'preferences') {
+          document.body.classList.toggle('game-mode', Boolean(payload.gameMode));
+        }
+      };
+    }
+    connectWs();
   </script>
 </body>
 </html>

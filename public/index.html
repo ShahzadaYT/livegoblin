@@ -576,6 +576,7 @@
         <span class="stat">Render: <strong id="statFrameMs" class="mono">0 ms</strong></span>
         <span class="stat">CPU: <strong id="statCpu" class="mono">0%</strong></span>
         <span class="stat">Skipped: <strong id="statSkip" class="mono">0</strong></span>
+        <span class="stat">RAM: <strong id="statRam" class="mono">-- MB</strong></span>
       </div>
       <div class="row">
         <button onclick="testAllWidgets()">Test Widgets</button>
@@ -1062,6 +1063,7 @@
 
     function appendMessage(m) {
       msgStore.set(m.id, m);
+      while (msgStore.size > 100) msgStore.delete(msgStore.keys().next().value);
       const div = document.createElement('div');
       div.className = 'msg' + (m.isAI ? ' ai' : '');
       if (m.persona?.color) div.style.borderLeftColor = m.persona.color;
@@ -1075,6 +1077,7 @@
         <div>${escapeHtml(m.text)}</div>
       `;
       chatFeed.appendChild(div);
+      while (chatFeed.children.length > 100) chatFeed.removeChild(chatFeed.firstChild);
       requestAnimationFrame(() => { chatFeed.scrollTop = chatFeed.scrollHeight; });
 
       if (m.isAI) { playChime(); speakAi(m); }
@@ -1501,6 +1504,7 @@
       fmEl.className = 'mono ' + (fm <= 5 ? 't-ok' : fm <= 12 ? 't-warn' : 't-bad');
       document.getElementById('statCpu').textContent = `${s.cpuUsage || 0}%`;
       document.getElementById('statSkip').textContent = s.skippedFrames || 0;
+      if (s.ramMb) document.getElementById('statRam').textContent = `${s.ramMb} MB`;
       const pill = document.getElementById('onAirPill');
       const lbl = document.getElementById('onAirLabel');
       const tmr = document.getElementById('streamTimer');
@@ -1799,53 +1803,58 @@
       if (!document.hidden) pollPreview();
     });
 
-    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-    ws.onmessage = (ev) => {
-      const { event, payload } = JSON.parse(ev.data);
-      if (event === 'init') {
-        renderObs(payload.obs);
-        renderAi(payload.ai);
-        renderMic(payload.mic);
-        renderSsn(payload.ssn);
-        renderChatBridge(payload.chatBridge);
-        renderSetupState(payload.setup);
-        renderDestinations(payload.destinations);
-        renderMultistream(payload.multistream);
-        renderStandalone(payload.standalone);
-        renderPrefs(payload.preferences || {});
-        renderOverlayTheme(payload.overlayTheme);
-        document.getElementById('clearPinBtn').style.display = payload.pinnedMessage ? 'inline-block' : 'none';
-        chatFeed.innerHTML = '';
-        miniList.innerHTML = '<div class="mini-item">Waiting for follows, subs, likes, or featured alerts...</div>';
-        alertCount = 0;
-        document.getElementById('miniCount').textContent = '0 alerts';
-        payload.messages.forEach(appendMessage);
-        (payload.alerts || []).forEach(appendAlert);
-      } else if (event === 'obs_state') renderObs(payload);
-      else if (event === 'obs_stats') renderObsStats(payload);
-      else if (event === 'ai_config') renderAi(payload);
-      else if (event === 'overlay_theme') renderOverlayTheme(payload);
-      else if (event === 'destinations') renderDestinations(payload);
-      else if (event === 'multistream_state') renderMultistream(payload);
-      else if (event === 'standalone_state') renderStandalone(payload);
-      else if (event === 'runtime_state') {
-        const el = document.getElementById('runtimeStatusBox');
-        if (el) el.textContent = `${payload.status}: ${payload.message}`;
-      }
-      else if (event === 'mic_state') renderMic(payload);
-      else if (event === 'ssn_state') renderSsn(payload);
-      else if (event === 'chat_bridge') renderChatBridge(payload);
-      else if (event === 'setup_state') renderSetupState(payload);
-      else if (event === 'preferences') renderPrefs(payload);
-      else if (event === 'chat_message') appendMessage(payload);
-      else if (event === 'stream_alert') appendAlert(payload);
-      else if (event === 'pinned_message') {
-        document.getElementById('clearPinBtn').style.display = payload ? 'inline-block' : 'none';
-        if (payload) {
-          appendAlert({ type: 'featured', platform: payload.platform || 'ai', user: payload.user, detail: payload.text });
+    let ws = null;
+    function connectWs() {
+      ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+      ws.onclose = () => { setTimeout(connectWs, 1500); };
+      ws.onmessage = (ev) => {
+        const { event, payload } = JSON.parse(ev.data);
+        if (event === 'init') {
+          renderObs(payload.obs);
+          renderAi(payload.ai);
+          renderMic(payload.mic);
+          renderSsn(payload.ssn);
+          renderChatBridge(payload.chatBridge);
+          renderSetupState(payload.setup);
+          renderDestinations(payload.destinations);
+          renderMultistream(payload.multistream);
+          renderStandalone(payload.standalone);
+          renderPrefs(payload.preferences || {});
+          renderOverlayTheme(payload.overlayTheme);
+          document.getElementById('clearPinBtn').style.display = payload.pinnedMessage ? 'inline-block' : 'none';
+          chatFeed.innerHTML = '';
+          miniList.innerHTML = '<div class="mini-item">Waiting for follows, subs, likes, or featured alerts...</div>';
+          alertCount = 0;
+          document.getElementById('miniCount').textContent = '0 alerts';
+          payload.messages.forEach(appendMessage);
+          (payload.alerts || []).forEach(appendAlert);
+        } else if (event === 'obs_state') renderObs(payload);
+        else if (event === 'obs_stats') renderObsStats(payload);
+        else if (event === 'ai_config') renderAi(payload);
+        else if (event === 'overlay_theme') renderOverlayTheme(payload);
+        else if (event === 'destinations') renderDestinations(payload);
+        else if (event === 'multistream_state') renderMultistream(payload);
+        else if (event === 'standalone_state') renderStandalone(payload);
+        else if (event === 'runtime_state') {
+          const el = document.getElementById('runtimeStatusBox');
+          if (el) el.textContent = `${payload.status}: ${payload.message}`;
         }
-      }
-    };
+        else if (event === 'mic_state') renderMic(payload);
+        else if (event === 'ssn_state') renderSsn(payload);
+        else if (event === 'chat_bridge') renderChatBridge(payload);
+        else if (event === 'setup_state') renderSetupState(payload);
+        else if (event === 'preferences') renderPrefs(payload);
+        else if (event === 'chat_message') appendMessage(payload);
+        else if (event === 'stream_alert') appendAlert(payload);
+        else if (event === 'pinned_message') {
+          document.getElementById('clearPinBtn').style.display = payload ? 'inline-block' : 'none';
+          if (payload) {
+            appendAlert({ type: 'featured', platform: payload.platform || 'ai', user: payload.user, detail: payload.text });
+          }
+        }
+      };
+    }
+    connectWs();
   </script>
 </body>
 </html>

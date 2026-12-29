@@ -25,9 +25,23 @@ function resolveObsPath() {
 
 function ensureObsWebSocketConfig(obsExePath) {
   const isPortable = obsExePath && obsExePath.toLowerCase().startsWith(path.join(DATA_DIR, 'runtime').toLowerCase());
-  const wsCfgPath = isPortable
-    ? path.join(DATA_DIR, 'runtime', 'obs', 'config', 'obs-studio', 'plugin_config', 'obs-websocket', 'config.json')
-    : path.join(process.env.APPDATA || '', 'obs-studio', 'plugin_config', 'obs-websocket', 'config.json');
+  const obsCfgDir = isPortable
+    ? path.join(DATA_DIR, 'runtime', 'obs', 'config', 'obs-studio')
+    : path.join(process.env.APPDATA || '', 'obs-studio');
+  if (isPortable) {
+    try {
+      const globalIni = path.join(obsCfgDir, 'global.ini');
+      if (!fs.existsSync(globalIni)) {
+        fs.mkdirSync(obsCfgDir, { recursive: true });
+        fs.writeFileSync(
+          globalIni,
+          '[General]\nFirstRun=true\nEnableAutoUpdates=false\n\n[BasicWindow]\nSysTrayEnabled=true\nSysTrayWhenStarted=true\nSysTrayMinimizeToTray=true\n',
+          'utf8'
+        );
+      }
+    } catch {}
+  }
+  const wsCfgPath = path.join(obsCfgDir, 'plugin_config', 'obs-websocket', 'config.json');
   try {
     if (!fs.existsSync(wsCfgPath)) {
       fs.mkdirSync(path.dirname(wsCfgPath), { recursive: true });
@@ -298,6 +312,7 @@ const state = {
 };
 
 let devicesCache = { ts: 0, data: null };
+let obsProc = null;
 let micProc = null;
 let ssnWs = null;
 let twitchWs = null;
@@ -601,7 +616,8 @@ async function refreshObsStats() {
     state.obs.cpuUsage = cpuUsage;
     state.obs.skippedFrames = skippedFrames;
     state.obs.frameTimeMs = frameTimeMs;
-    broadcast('obs_stats', { fps, cpuUsage, skippedFrames, frameTimeMs, streaming, recording, streamDurationSec });
+    const ramMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+    broadcast('obs_stats', { fps, cpuUsage, skippedFrames, frameTimeMs, streaming, recording, streamDurationSec, ramMb });
   } catch {}
 }
 
@@ -686,12 +702,18 @@ async function ensureEngineReady() {
     }
     if (!obsExe) return;
     ensureObsWebSocketConfig(obsExe);
-    const child = spawn(obsExe, ['--minimize-to-tray', '--disable-shutdown-check'], {
-      cwd: path.dirname(obsExe),
-      detached: true,
-      stdio: 'ignore'
-    });
-    child.unref();
+    const isPortable = obsExe.toLowerCase().startsWith(path.join(DATA_DIR, 'runtime').toLowerCase());
+    if (!obsProc) {
+      obsProc = spawn(obsExe, ['--minimize-to-tray', '--disable-shutdown-check', '--disable-updater'], {
+        cwd: path.dirname(obsExe),
+        detached: !isPortable,
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+      obsProc.on('error', () => { obsProc = null; });
+      obsProc.on('close', () => { obsProc = null; });
+      if (!isPortable) obsProc.unref();
+    }
     for (let i = 0; i < 4; i += 1) {
       await new Promise((r) => setTimeout(r, 2500));
       await connectObs(config.obsUrl, config.obsPassword);
@@ -718,12 +740,18 @@ async function launchObsBackend() {
   }
   ensureObsWebSocketConfig(obsExe);
   try {
-    const child = spawn(obsExe, ['--minimize-to-tray', '--disable-shutdown-check'], {
-      cwd: path.dirname(obsExe),
-      detached: true,
-      stdio: 'ignore'
-    });
-    child.unref();
+    const isPortable = obsExe.toLowerCase().startsWith(path.join(DATA_DIR, 'runtime').toLowerCase());
+    if (!obsProc) {
+      obsProc = spawn(obsExe, ['--minimize-to-tray', '--disable-shutdown-check', '--disable-updater'], {
+        cwd: path.dirname(obsExe),
+        detached: !isPortable,
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+      obsProc.on('error', () => { obsProc = null; });
+      obsProc.on('close', () => { obsProc = null; });
+      if (!isPortable) obsProc.unref();
+    }
     setTimeout(() => {
       connectObs(config.obsUrl, config.obsPassword);
     }, 3500);
@@ -2066,6 +2094,7 @@ setInterval(() => {
 }, 5000);
 
 function cleanup() {
+  if (obsProc) { try { obsProc.kill(); } catch {} obsProc = null; }
   if (micProc) { try { micProc.kill(); } catch {} micProc = null; }
   if (ssnWs) { try { ssnWs.close(); } catch {} ssnWs = null; }
   if (twitchWs) { try { twitchWs.close(); } catch {} twitchWs = null; }
@@ -2073,6 +2102,8 @@ function cleanup() {
   if (standaloneProc) { try { standaloneProc.kill(); } catch {} standaloneProc = null; }
   if (micInstallProc) { try { micInstallProc.kill(); } catch {} micInstallProc = null; }
 }
+process.on('uncaughtException', (err) => { console.error('Uncaught:', redactSecrets(err?.message || err)); });
+process.on('unhandledRejection', (err) => { console.error('Unhandled:', redactSecrets(err?.message || err)); });
 process.on('exit', cleanup);
 process.on('SIGINT', () => { cleanup(); process.exit(0); });
 process.on('SIGTERM', () => { cleanup(); process.exit(0); });
