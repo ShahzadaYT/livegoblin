@@ -1421,7 +1421,14 @@ const server = http.createServer(async (req, res) => {
       if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
       const sceneName = String(body.sceneName || '').trim();
       if (!sceneName) return sendJson(res, 400, { error: 'Scene name required' });
-      await obs.call('CreateScene', { sceneName });
+      try {
+        await obs.call('CreateScene', { sceneName });
+      } catch (err) {
+        if (/already exists/i.test(err?.message || '')) {
+          return sendJson(res, 400, { error: 'Scene already exists' });
+        }
+        return sendJson(res, 400, { error: err?.message || 'Failed to create scene' });
+      }
       await obs.call('SetCurrentProgramScene', { sceneName });
       await refreshObsState();
       return sendJson(res, 200, state.obs);
@@ -1724,8 +1731,8 @@ const server = http.createServer(async (req, res) => {
       state.goal = {
         enabled: body.enabled !== undefined ? Boolean(body.enabled) : state.goal.enabled,
         title: String(body.title ?? state.goal.title).slice(0, 40),
-        current: Number(body.current ?? state.goal.current),
-        target: Math.max(1, Number(body.target ?? state.goal.target))
+        current: Math.max(0, Number(body.current ?? state.goal.current) || 0),
+        target: Math.max(1, Number(body.target ?? state.goal.target) || 100)
       };
       broadcast('goal_state', state.goal);
       return sendJson(res, 200, state.goal);
@@ -1850,7 +1857,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/ssn/connect') {
       const body = await readJsonBody(req);
       const targetUrl = String(body.url || '').trim();
-      if (!targetUrl) return sendJson(res, 400, { error: 'Social Stream Ninja WebSocket URL required' });
+      if (!/^wss?:\/\/[^\s]+$/i.test(targetUrl)) {
+        return sendJson(res, 400, { error: 'Valid ws:// or wss:// WebSocket URL required' });
+      }
       if (ssnWs) { try { ssnWs.close(); } catch {} ssnWs = null; }
       config.ssnUrl = targetUrl;
       saveConfig(config);
@@ -1968,9 +1977,9 @@ const server = http.createServer(async (req, res) => {
         config.ai.apiKey = body.apiKey;
       }
       if (body.paused !== undefined) config.ai.paused = Boolean(body.paused);
-      if (body.cooldownSec !== undefined) config.ai.cooldownSec = Number(body.cooldownSec) || 20;
+      if (body.cooldownSec !== undefined) config.ai.cooldownSec = Math.max(5, Math.min(600, Number(body.cooldownSec) || 20));
       if (body.autoBanter !== undefined) config.ai.autoBanter = Boolean(body.autoBanter);
-      if (body.quietSec !== undefined) config.ai.quietSec = Math.max(10, Number(body.quietSec) || 35);
+      if (body.quietSec !== undefined) config.ai.quietSec = Math.max(10, Math.min(600, Number(body.quietSec) || 35));
       saveConfig(config);
       broadcast('ai_config', maskedState().ai);
       return sendJson(res, 200, maskedState().ai);

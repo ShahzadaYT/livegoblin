@@ -174,6 +174,15 @@ async function main() {
       assert.equal(wsInit.event, 'init');
       assert.ok(wsInit.payload.chatBridge);
       assert.ok(wsInit.payload.setup);
+      const badSsn = await req('/api/ssn/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"url":"not-a-ws-url"}' });
+      assert.equal(badSsn.status, 400);
+      const clampAi = await req('/api/ai/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"cooldownSec":-10}' });
+      assert.equal(clampAi.status, 200);
+      assert.ok(clampAi.json.cooldownSec >= 5);
+      const clampGoal = await req('/api/overlay/goal', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"current":-5,"target":0}' });
+      assert.equal(clampGoal.status, 200);
+      assert.equal(clampGoal.json.current, 0);
+      assert.ok(clampGoal.json.target >= 1);
       const ov16 = await req('/overlay?layout=16x9');
       const ov9 = await req('/overlay?layout=9x16');
       const ovAi = await req('/overlay/ai');
