@@ -4,9 +4,10 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const RUNTIME_DIR = path.join(__dirname, 'runtime', 'obs');
+const DATA_DIR = process.env.LIVEGOBLIN_DATA_DIR || __dirname;
+const RUNTIME_DIR = path.join(DATA_DIR, 'runtime', 'obs');
 const OBS_EXE = path.join(RUNTIME_DIR, 'bin', '64bit', 'obs64.exe');
-const ZIP_PATH = path.join(__dirname, 'runtime', 'obs-portable.zip');
+const ZIP_PATH = path.join(DATA_DIR, 'runtime', 'obs-portable.zip');
 
 function emit(status, message) {
   console.log(JSON.stringify({ status, message }));

@@ -1,6 +1,10 @@
 node_modules/
+dist/
 config.local.json
 runtime/
 __pycache__/
 *.pyc
 *.log
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

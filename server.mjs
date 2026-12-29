@@ -9,10 +9,12 @@ import WebSocket, { WebSocketServer } from 'ws';
 import OBSWebSocket from 'obs-websocket-js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = process.env.LIVEGOBLIN_DATA_DIR || __dirname;
+fs.mkdirSync(DATA_DIR, { recursive: true });
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const CONFIG_PATH = path.join(__dirname, 'config.local.json');
+const CONFIG_PATH = path.join(DATA_DIR, 'config.local.json');
 const PORT = Number(process.env.PORT || 8787);
-const PORTABLE_OBS_EXE = path.join(__dirname, 'runtime', 'obs', 'bin', '64bit', 'obs64.exe');
+const PORTABLE_OBS_EXE = path.join(DATA_DIR, 'runtime', 'obs', 'bin', '64bit', 'obs64.exe');
 const SYSTEM_OBS_EXE = 'C:\\Program Files\\obs-studio\\bin\\64bit\\obs64.exe';
 
 function resolveObsPath() {
@@ -22,9 +24,9 @@ function resolveObsPath() {
 }
 
 function ensureObsWebSocketConfig(obsExePath) {
-  const isPortable = obsExePath && obsExePath.toLowerCase().startsWith(path.join(__dirname, 'runtime').toLowerCase());
+  const isPortable = obsExePath && obsExePath.toLowerCase().startsWith(path.join(DATA_DIR, 'runtime').toLowerCase());
   const wsCfgPath = isPortable
-    ? path.join(__dirname, 'runtime', 'obs', 'config', 'obs-studio', 'plugin_config', 'obs-websocket', 'config.json')
+    ? path.join(DATA_DIR, 'runtime', 'obs', 'config', 'obs-studio', 'plugin_config', 'obs-websocket', 'config.json')
     : path.join(process.env.APPDATA || '', 'obs-studio', 'plugin_config', 'obs-websocket', 'config.json');
   try {
     if (!fs.existsSync(wsCfgPath)) {
@@ -538,6 +540,43 @@ async function connectObs(url, password) {
 }
 
 let engineBooting = false;
+function startObsRuntimeInstall() {
+  if (runtimeProc) return Promise.resolve(state.runtime);
+  return new Promise((resolve) => {
+    state.runtime = { installing: true, status: 'starting', message: 'Starting portable OBS setup...' };
+    broadcast('runtime_state', state.runtime);
+    runtimeProc = spawn(process.execPath, [path.join(__dirname, 'setup-runtime.mjs')], {
+      cwd: __dirname,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', LIVEGOBLIN_DATA_DIR: DATA_DIR },
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    let buf = '';
+    runtimeProc.stdout.on('data', (chunk) => {
+      buf += chunk.toString();
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        try {
+          const ev = JSON.parse(line.trim());
+          state.runtime = { installing: ev.status !== 'ready' && ev.status !== 'error', status: ev.status, message: ev.message };
+          if (ev.status === 'ready') {
+            state.obs.obsInstalled = true;
+            state.obs.portableObsInstalled = true;
+            broadcast('obs_state', state.obs);
+          }
+          broadcast('runtime_state', state.runtime);
+        } catch {}
+      }
+    });
+    runtimeProc.on('close', () => {
+      runtimeProc = null;
+      state.runtime.installing = false;
+      broadcast('runtime_state', state.runtime);
+      resolve(state.runtime);
+    });
+  });
+}
+
 async function ensureEngineReady() {
   if (state.obs.connected || engineBooting) return;
   engineBooting = true;
@@ -546,7 +585,11 @@ async function ensureEngineReady() {
   try {
     await connectObs(config.obsUrl, config.obsPassword);
     if (state.obs.connected || config.preferences.engineMode !== 'obs') return;
-    const obsExe = resolveObsPath();
+    let obsExe = resolveObsPath();
+    if (!obsExe && process.env.LIVEGOBLIN_AUTO_INSTALL_OBS === '1') {
+      await startObsRuntimeInstall();
+      obsExe = resolveObsPath();
+    }
     if (!obsExe) return;
     ensureObsWebSocketConfig(obsExe);
     const child = spawn(obsExe, ['--minimize-to-tray'], {
@@ -844,33 +887,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (req.method === 'POST' && url.pathname === '/api/runtime/install-obs') {
-      if (runtimeProc) return sendJson(res, 200, state.runtime);
-      state.runtime = { installing: true, status: 'starting', message: 'Starting portable OBS setup...' };
-      broadcast('runtime_state', state.runtime);
-      runtimeProc = spawn('node', [path.join(__dirname, 'setup-runtime.mjs')], { cwd: __dirname, stdio: ['ignore', 'pipe', 'pipe'] });
-      let buf = '';
-      runtimeProc.stdout.on('data', (chunk) => {
-        buf += chunk.toString();
-        const lines = buf.split('\n');
-        buf = lines.pop() || '';
-        for (const line of lines) {
-          try {
-            const ev = JSON.parse(line.trim());
-            state.runtime = { installing: ev.status !== 'ready' && ev.status !== 'error', status: ev.status, message: ev.message };
-            if (ev.status === 'ready') {
-              state.obs.obsInstalled = true;
-              state.obs.portableObsInstalled = true;
-              broadcast('obs_state', state.obs);
-            }
-            broadcast('runtime_state', state.runtime);
-          } catch {}
-        }
-      });
-      runtimeProc.on('close', () => {
-        runtimeProc = null;
-        state.runtime.installing = false;
-        broadcast('runtime_state', state.runtime);
-      });
+      startObsRuntimeInstall();
       return sendJson(res, 200, state.runtime);
     }
     if (req.method === 'GET' && url.pathname === '/api/setup/status') {

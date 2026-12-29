@@ -2,13 +2,52 @@
   "name": "livegoblin",
   "version": "0.1.0",
   "description": "LiveGoblin: Compact $0/month OBS Control Hub, Zero-Reencode Multistreamer, Unified Chat & AI Crew Overlay",
+  "main": "electron/main.cjs",
   "type": "module",
   "scripts": {
     "start": "node server.mjs",
+    "electron": "electron .",
+    "build:exe": "electron-builder --win nsis",
     "test": "node test-e2e.mjs"
   },
   "dependencies": {
     "obs-websocket-js": "^5.0.6",
     "ws": "^8.18.0"
+  },
+  "build": {
+    "appId": "com.livegoblin.studio",
+    "productName": "LiveGoblin",
+    "asar": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "electron/**/*",
+      "public/**/*",
+      "assets/**/*",
+      "server.mjs",
+      "setup-runtime.mjs",
+      "mic_listener.py",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "LiveGoblin",
+      "artifactName": "LiveGoblin-Setup-${version}.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
   }
 }
