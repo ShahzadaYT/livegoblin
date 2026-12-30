@@ -2,12 +2,11 @@ import argparse
 import ctypes
 import json
 import os
+import queue
 import sys
-import time
 import urllib.request
 import numpy as np
 import sounddevice as sd
-from faster_whisper import WhisperModel
 
 
 def emit(event: str, **data) -> None:
@@ -62,6 +61,8 @@ def main() -> None:
         except Exception:
             pass
 
+    from faster_whisper import WhisperModel  # slow import; --list-devices must not pay for it
+
     emit("loading_model", model=args.model)
     model = WhisperModel(args.model, device="cpu", compute_type="int8", cpu_threads=2)
     emit("listening", model=args.model)
@@ -90,16 +91,25 @@ def main() -> None:
         speech_buf = []
         silence_chunks = 0
 
+    # Audio keeps queueing while Whisper is busy, so speech during a transcription is not lost.
+    chunks: queue.Queue = queue.Queue(maxsize=int(60 / chunk_sec))
+
+    def on_audio(data, _frames, _time, _status) -> None:
+        try:
+            chunks.put_nowait(data[:, 0].copy())
+        except queue.Full:
+            pass
+
     with sd.InputStream(
         samplerate=sample_rate,
         channels=1,
         dtype="float32",
         blocksize=chunk_samples,
         device=args.device,
-    ) as stream:
+        callback=on_audio,
+    ):
         while True:
-            data, _ = stream.read(chunk_samples)
-            mono = data[:, 0].copy()
+            mono = chunks.get()
             rms = float(np.sqrt(np.mean(mono * mono)))
             if rms >= args.threshold:
                 speech_buf.append(mono)
@@ -111,8 +121,6 @@ def main() -> None:
                 silence_chunks += 1
                 if silence_chunks >= silence_limit:
                     flush_buffer()
-            else:
-                time.sleep(0.01)
 
 
 if __name__ == "__main__":

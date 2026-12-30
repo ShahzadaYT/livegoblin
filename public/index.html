@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>LiveGoblin — Broadcast Studio</title>
+  <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -20,9 +21,9 @@
       <div class="row">
         <span id="onAirPill" class="on-air-pill"><span class="dot"></span><span id="onAirLabel">STANDBY</span><span id="streamTimer" class="mono">00:00:00</span></span>
         <span id="viewerPill" class="viewer-pill mono" title="Live Viewers across connected platforms">0 Viewers</span>
-        <button id="dualSwitch" class="switch-pill" title="Toggle Dual Output (PC 16:9 + Mobile 9:16)" onclick="toggleDualOutput()">
+        <button id="dualSwitch" class="switch-pill" title="Design a phone layout next to the main one. Only the main scene is streamed." onclick="toggleDualOutput()">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="13" height="10" rx="2"/><rect x="17" y="7" width="5" height="12" rx="1"/></svg>
-          <span>Dual Output</span>
+          <span>9:16 Preview</span>
           <span class="switch-track"><span class="switch-knob"></span></span>
         </button>
         <button onclick="openSettings()" style="display:inline-flex;align-items:center;gap:6px">
@@ -53,7 +54,7 @@
                   <option value="split">TikTok: Split Cam/Game</option>
                   <option value="full">TikTok: Full</option>
                 </select>
-                <button class="mini-btn" onclick="setupDualScene()" title="Create 9:16 Scene in OBS">+ 9:16</button>
+                <button class="mini-btn" onclick="setupDualScene()" title="Create a vertical scene">+ 9:16</button>
               </div>
               <div class="row">
                 <span id="stageEnginePill" class="mini-btn" onclick="openSettings()" style="cursor:pointer;color:var(--teal);border-color:rgba(45,212,191,0.35)">Engine: Ready</span>
@@ -61,7 +62,7 @@
             </div>
             <div class="canvas-wrap">
               <div id="previewFrame1" class="preview-frame r16x9">
-                <img id="previewImg1" style="display:none" alt="Main Screen Preview" />
+                <img id="previewImg1" draggable="false" style="display:none" alt="Main Screen Preview" />
                 <div class="cam-pip-guide">Cam</div>
                 <div id="previewPlaceholder" class="placeholder" style="display:none">
                   <h3 id="phTitle">Built-In GPU Engine Ready</h3>
@@ -71,7 +72,7 @@
                 <div id="canvasSelectBox" class="canvas-select-box"><div id="canvasResizeHandle" class="resize-handle" title="Drag to resize"></div></div>
               </div>
               <div id="previewFrame2" class="preview-frame r9x16" style="display:none">
-                <img id="previewImg2" style="display:none" alt="TikTok 9:16 Preview" />
+                <img id="previewImg2" draggable="false" style="display:none" alt="TikTok 9:16 Preview" />
                 <div class="cam-pip-guide cam-9x16">Cam</div>
                 <span id="dualPlaceholder" style="display:none;color:var(--muted);font-size:11px;padding:8px;text-align:center">TikTok 9:16</span>
                 <iframe id="stageOv9" class="stage-overlay-frame" style="width:1080px;height:1920px" src="/overlay?layout=9x16"></iframe>
@@ -369,7 +370,7 @@
           </div>
           <div id="destList" style="display:flex;flex-direction:column;gap:6px"></div>
           <label style="margin-top:4px">Streaming Engine
-            <select id="multiEngineMode">
+            <select id="multiEngineMode" onchange="setEngineMode(this.value)">
               <option value="obs">Built-In OBS Engine (Default — Scenes, Cam, Overlays &amp; 9:16)</option>
               <option value="standalone">Ultra-Light Direct GPU (Optional — Raw Screen, No Overlays)</option>
             </select>
@@ -385,16 +386,16 @@
             <label style="width:88px">FPS
               <select id="stFps"><option value="60">60 FPS</option><option value="30">30 FPS</option></select>
             </label>
-            <label style="flex:1">Audio Input (DirectShow)
-              <select id="stAudio"><option value="">Silent Fallback</option></select>
+            <label style="flex:1">Sound (direct GPU only)
+              <select id="stAudio"><option value="">No sound</option></select>
             </label>
           </div>
           <div class="row" style="justify-content:space-between;margin-top:4px">
             <span id="bwEstimate" style="font-size:11px;color:var(--muted)">0 enabled (~0 Mbps upload)</span>
             <div class="row">
               <button onclick="testMultistreamConnections()">Test Connections</button>
-              <button class="btn-teal" onclick="startMultistream()">Go Live to All Enabled</button>
-              <button onclick="stopMultistream()">Stop Multistream</button>
+              <button class="btn-teal" onclick="handleGoLive()">Go Live to All Enabled</button>
+              <button onclick="stopLive()">Stop Multistream</button>
             </div>
           </div>
           <div id="multiTestBox" style="font-size:11px;color:var(--muted)"></div>
@@ -416,7 +417,7 @@
           </div>
           <div id="kickBridgeStatus" style="font-size:12px;color:var(--muted)">Kick Chat: Disconnected</div>
           <div class="row" style="margin-top:6px">
-            <input id="ytVideoInput" placeholder="YouTube Live URL or 11-char Video ID" style="flex:1" />
+            <input id="ytVideoInput" placeholder="YouTube live link, video ID or @channel" style="flex:1" />
             <button class="btn-teal" onclick="connectYtChat()">Connect YouTube</button>
             <button onclick="disconnectYtChat()">Disconnect</button>
           </div>
@@ -465,7 +466,7 @@
   </div>
 
   <!-- Settings Modal (Streamlabs / OBS style) -->
-  <div id="settingsModal" class="modal-bg">
+  <div id="settingsModal" class="modal-bg" role="dialog" aria-modal="true" aria-label="Settings">
     <div class="modal">
       <div class="modal-head">
         <span>LiveGoblin Settings</span>
@@ -499,7 +500,7 @@
           </div>
           <h3 style="margin:8px 0 0">Safety &amp; Recording</h3>
           <label class="row" style="flex-direction:row;align-items:center">
-            <input id="prefConfirmLive" type="checkbox" checked /> Show confirmation dialog before going live
+            <input id="prefConfirmLive" type="checkbox" checked /> Ask before going live and before ending a stream
           </label>
           <label class="row" style="flex-direction:row;align-items:center">
             <input id="prefAutoRecord" type="checkbox" /> Automatically record when streaming starts
@@ -508,7 +509,7 @@
           <details style="margin-top:6px">
             <summary style="cursor:pointer;color:var(--muted);font-size:12px">Advanced Engine Connection (Auto-managed by default)</summary>
             <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
-              <label>WebSocket URL <input id="obsUrl" value="ws://127.0.0.1:4455" /></label>
+              <label>WebSocket URL <input id="obsUrl" placeholder="Automatic (built-in engine)" /></label>
               <label>WebSocket Password <input id="obsPass" type="password" placeholder="Leave blank if disabled" /></label>
               <div class="row">
                 <button onclick="launchObs()">Restart Pro Engine</button>
@@ -516,9 +517,9 @@
               </div>
             </div>
           </details>
-          <h3 style="margin:8px 0 0">Portable OBS Runtime (Zero-Touch Install)</h3>
+          <h3 style="margin:8px 0 0">Built-in OBS Engine</h3>
           <div id="runtimeStatusBox" class="msg" style="font-size:12px;color:var(--muted)">Checking runtime...</div>
-          <button onclick="installPortableObs()">1-Click Install Portable OBS Runtime</button>
+          <button id="installObsBtn" style="display:none" onclick="installPortableObs()">Install OBS Engine</button>
           <h3 style="margin:8px 0 0">Backend Health Diagnostics</h3>
           <div id="healthBox" class="msg" style="font-size:12px;color:var(--muted)">Loading health...</div>
           <h3 style="margin:8px 0 0">Account Safety &amp; Platform Compliance (Ban-Safe)</h3>
@@ -612,7 +613,7 @@
   </div>
 
   <!-- Auto-Optimize Wizard Modal -->
-  <div id="wizardModal" class="modal-bg">
+  <div id="wizardModal" class="modal-bg" role="dialog" aria-modal="true" aria-label="Setup wizard">
     <div class="modal" style="grid-template-columns:1fr;height:auto;max-height:88vh">
       <div class="modal-head">
         <span>Auto-Optimize Setup Wizard (Hardware + Speed Test)</span>
@@ -634,7 +635,7 @@
   </div>
 
   <!-- Source Picker Modal -->
-  <div id="sourcePickerModal" class="modal-bg">
+  <div id="sourcePickerModal" class="modal-bg" role="dialog" aria-modal="true" aria-label="Add source">
     <div class="modal" style="grid-template-columns:1fr;height:auto;max-height:84vh;width:min(560px,92vw)">
       <div class="modal-head">
         <span>Add Source to Active Scene</span>
@@ -647,14 +648,14 @@
         </div>
         <div id="sourcePickerList" style="display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto"></div>
         <div class="row" style="border-top:1px solid var(--border);padding-top:10px">
-          <button class="btn-teal" onclick="addSelectedSource(); closeSourcePicker()">Add Selected Dropdown Preset</button>
+          <button class="btn-teal" id="addPresetBtn" onclick="addSelectedSource()">Add preset</button>
         </div>
       </div>
     </div>
   </div>
 
   <!-- Scene Prompt Modal -->
-  <div id="scenePromptModal" class="modal-bg">
+  <div id="scenePromptModal" class="modal-bg" role="dialog" aria-modal="true" aria-label="New scene">
     <div class="modal" style="grid-template-columns:1fr;height:auto;width:min(400px,92vw)">
       <div class="modal-head">
         <span>Create New Scene</span>
@@ -670,7 +671,7 @@
     </div>
   </div>
 
-  <div id="toastWrap" class="toast-wrap"></div>
+  <div id="toastWrap" class="toast-wrap" role="status" aria-live="polite"></div>
 
     <script src="/app.js"></script>
 </body>

@@ -1,6 +1,6 @@
 {
   "name": "livegoblin",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "ShahzadaYT",
   "license": "MIT",
   "description": "LiveGoblin: Compact $0/month OBS Control Hub, Zero-Reencode Multistreamer, Unified Chat & AI Crew Overlay",
@@ -9,8 +9,9 @@
   "scripts": {
     "start": "node server.mjs",
     "electron": "electron .",
-    "build:exe": "electron-builder --win nsis",
-    "test": "node test-e2e.mjs"
+    "build:exe": "node prepare-bundle.mjs && electron-builder --win nsis",
+    "test": "node test-e2e.mjs",
+    "test:live": "node test-live.mjs runtime/obs"
   },
   "dependencies": {
     "obs-websocket-js": "^5.0.6",
@@ -28,17 +29,39 @@
       "public/**/*",
       "assets/**/*",
       "server.mjs",
+      "chat-bridges.mjs",
+      "obs-config.mjs",
       "setup-runtime.mjs",
       "mic_listener.py",
       "package.json",
       "node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "runtime/obs",
+        "to": "obs",
+        "filter": [
+          "bin/**/*",
+          "core/**/*",
+          "data/**/*",
+          "!**/*.pdb"
+        ]
+      },
+      {
+        "from": "runtime/ffmpeg",
+        "to": "ffmpeg"
+      },
+      {
+        "from": "THIRD-PARTY.txt",
+        "to": "THIRD-PARTY.txt"
+      }
     ],
     "win": {
       "target": [
         "nsis"
       ],
       "icon": "assets/icon.ico",
-      "signAndEditExecutable": false
+      "signExecutable": false
     },
     "nsis": {
       "oneClick": false,

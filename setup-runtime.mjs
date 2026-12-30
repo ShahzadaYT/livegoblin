@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -15,7 +18,7 @@ function emit(status, message) {
 
 function runPs(cmd) {
   return new Promise((resolve, reject) => {
-    execFile('powershell', ['-NoProfile', '-Command', cmd], { timeout: 600000 }, (err, stdout, stderr) => {
+    execFile('powershell', ['-NoProfile', '-Command', cmd], { timeout: 600000, windowsHide: true }, (err, stdout, stderr) => {
       if (err) reject(new Error(stderr || err.message));
       else resolve(stdout);
     });
@@ -41,13 +44,27 @@ async function main() {
   emit('downloading', `Downloading ${asset.name} (${Math.round(asset.size / (1024 * 1024))} MB)...`);
   const binRes = await fetch(asset.browser_download_url, { headers: { 'User-Agent': 'LiveGoblin-Runtime-Setup' } });
   if (!binRes.ok) throw new Error(`Download failed HTTP ${binRes.status}`);
-  const buf = Buffer.from(await binRes.arrayBuffer());
-  fs.writeFileSync(ZIP_PATH, buf);
+  // Stream to disk (the zip is 200+ MB) and check GitHub's published SHA-256 before running anything from it.
+  const hash = crypto.createHash('sha256');
+  let done = 0, shown = 0;
+  await pipeline(Readable.fromWeb(binRes.body), new Transform({
+    transform(chunk, _enc, cb) {
+      hash.update(chunk);
+      done += chunk.length;
+      const pct = Math.floor((done / asset.size) * 100);
+      if (pct >= shown + 5) { shown = pct; emit('downloading', `Downloading ${asset.name}: ${pct}%`); }
+      cb(null, chunk);
+    }
+  }), fs.createWriteStream(ZIP_PATH));
+  if (asset.digest && asset.digest !== `sha256:${hash.digest('hex')}`) {
+    fs.unlinkSync(ZIP_PATH);
+    throw new Error('Downloaded OBS file failed its checksum. Please try again.');
+  }
 
   emit('extracting', 'Extracting portable OBS runtime...');
   try {
     await new Promise((resolve, reject) => {
-      execFile('tar', ['-xf', ZIP_PATH, '-C', RUNTIME_DIR], { timeout: 600000 }, (err, _out, stderr) => {
+      execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', ZIP_PATH, '-C', RUNTIME_DIR], { timeout: 600000, windowsHide: true }, (err, _out, stderr) => {
         if (err) reject(new Error(stderr || err.message));
         else resolve();
       });
@@ -60,22 +77,8 @@ async function main() {
     throw new Error('Extraction completed but obs64.exe was not found in runtime/obs/bin/64bit/.');
   }
 
-  // Enable portable mode, suppress First-Run wizard & tray-minimize GUI, and pre-configure OBS WebSocket v5
+  // Portable mode keeps this OBS apart from any OBS you installed. server.mjs writes the rest of its config before each launch.
   fs.writeFileSync(path.join(RUNTIME_DIR, 'portable_mode.txt'), '', 'utf8');
-  const obsCfgDir = path.join(RUNTIME_DIR, 'config', 'obs-studio');
-  fs.mkdirSync(obsCfgDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(obsCfgDir, 'global.ini'),
-    '[General]\nFirstRun=true\nEnableAutoUpdates=false\n\n[BasicWindow]\nSysTrayEnabled=true\nSysTrayWhenStarted=true\nSysTrayMinimizeToTray=true\n',
-    'utf8'
-  );
-  const wsDir = path.join(obsCfgDir, 'plugin_config', 'obs-websocket');
-  fs.mkdirSync(wsDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(wsDir, 'config.json'),
-    JSON.stringify({ alerts_enabled: false, auth_required: false, server_enabled: true, server_port: 4455 }, null, 2),
-    'utf8'
-  );
 
   emit('ready', `Portable OBS runtime installed (${rel.tag_name}).`);
 }

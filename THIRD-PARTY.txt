@@ -1,0 +1,11 @@
+LiveGoblin includes these separate programs. LiveGoblin starts them and talks to them; they are not modified.
+
+OBS Studio 33.0.3 (folder "obs")
+  Licence: GNU General Public License v2 or later, see obs/data/obs-studio/license
+  Source code: https://github.com/obsproject/obs-studio/tree/33.0.3
+
+FFmpeg 9.0, full build by gyan.dev (folder "ffmpeg")
+  Licence: GNU General Public License v3, see ffmpeg/LICENSE.txt
+  Source code: https://github.com/FFmpeg/FFmpeg/tree/n9.0 and https://www.gyan.dev/ffmpeg/builds/
+
+LiveGoblin is not affiliated with or endorsed by the OBS Project or FFmpeg.

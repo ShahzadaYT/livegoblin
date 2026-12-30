@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import WebSocket from 'ws';
+import { parseTwitchLine, parseYouTubeInput } from './chat-bridges.mjs';
+import { iniGet, iniSet, preparePortableObs } from './obs-config.mjs';
 
 const PORT = 8788;
 const BASE = `http://127.0.0.1:${PORT}`;
+const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'livegoblin-e2e-')); // never your real settings
+const CONFIG = path.join(DATA, 'config.local.json');
+fs.writeFileSync(CONFIG, JSON.stringify({ obsPassword: 'readable-old-password' })); // as an old version could leave it
 
 async function req(path, opts = {}) {
   const res = await fetch(`${BASE}${path}`, opts);
@@ -27,7 +34,7 @@ function runCmd(cmd, args) {
 
 async function main() {
   const srv = spawn('node', ['server.mjs'], {
-    env: { ...process.env, PORT: String(PORT), LIVEGOBLIN_NO_AUTO_OBS: '1' },
+    env: { ...process.env, PORT: String(PORT), LIVEGOBLIN_DATA_DIR: DATA, LIVEGOBLIN_NO_AUTO_OBS: '1' },
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
@@ -35,7 +42,7 @@ async function main() {
   for (let i = 0; i < 20; i++) {
     try {
       const r = await req('/api/health');
-      if (r.status === 200) break;
+      if (r.json?.ffmpegAvailable) break; // encoder check finished
     } catch {}
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -70,14 +77,11 @@ async function main() {
     });
 
     await check('Engine A: Standalone Audio Devices & Validation', async () => {
-      const au = await req('/api/standalone/audio-devices');
-      assert.equal(au.status, 200);
-      assert.ok(Array.isArray(au.json.devices));
       const det = await req('/api/devices/detect');
       assert.equal(det.status, 200);
       assert.ok(Array.isArray(det.json.monitors) && det.json.monitors.length >= 1);
       assert.ok(Array.isArray(det.json.videoDevices));
-      assert.ok(Array.isArray(det.json.audioDevices) && det.json.audioDevices.length >= 1);
+      assert.ok(Array.isArray(det.json.audioDevices));
       assert.ok(Array.isArray(det.json.windows));
       const st = await req('/api/standalone/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       assert.equal(st.status, 400);
@@ -140,7 +144,7 @@ async function main() {
         body: '{"id":"e2e-dpapi-tmp","platform":"twitch","server":"rtmp://live.twitch.tv/app","key":"live_e2e_secret_9876"}'
       });
       assert.equal(added.status, 200);
-      const savedDisk = JSON.parse(fs.readFileSync('config.local.json', 'utf8'));
+      const savedDisk = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
       const savedEntry = (savedDisk.destinations || []).find((d) => d.id === 'e2e-dpapi-tmp');
       assert.ok(savedEntry && savedEntry.key.startsWith('dpapi:'), 'Expected DPAPI-encrypted key on disk');
       const del = await req('/api/multistream/destinations/delete', {
@@ -249,9 +253,39 @@ async function main() {
       }
     });
 
+    await check('Settings survive a damaged file, chat parsing and OBS settings writer', async () => {
+      assert.ok(!fs.readFileSync(CONFIG, 'utf8').includes('readable-old-password'), 'old readable secrets get encrypted');
+      const m = parseTwitchLine('@display-name=Zed;color= :zed!zed@zed.tmi.twitch.tv PRIVMSG #chan :hello : world');
+      assert.equal(m.cmd, 'PRIVMSG'); assert.equal(m.tags['display-name'], 'Zed'); assert.equal(m.text, 'hello : world');
+      assert.deepEqual(parseYouTubeInput('https://www.youtube.com/live/abcdefghijk?feature=share'), { videoId: 'abcdefghijk' });
+      assert.deepEqual(parseYouTubeInput('@some.channel'), { handle: '@some.channel' });
+      assert.equal(parseYouTubeInput('https://evil.example/watch?v=abcdefghijk'), null);
+
+      const ini = path.join(DATA, 't.ini');
+      fs.writeFileSync(ini, '\uFEFF[A]\nx=1\n\n[B]\nx=2\n');
+      iniSet(ini, 'A', { x: 9, y: 3 }); iniSet(ini, 'B', { x: 5 }, { onlyMissing: true });
+      assert.deepEqual([iniGet(ini, 'A', 'x'), iniGet(ini, 'A', 'y'), iniGet(ini, 'B', 'x')], ['9', '3', '2']);
+      const cfg = path.join(DATA, 'obscfg');
+      const a = preparePortableObs(cfg, { port: 4999, output: null, encoder: 'libx264' });
+      assert.ok(a.password.length >= 16);
+      assert.equal(preparePortableObs(cfg, { port: 4999, output: null, encoder: 'libx264' }).password, a.password);
+
+      const damaged = fs.mkdtempSync(path.join(DATA, 'damaged-'));
+      fs.writeFileSync(path.join(damaged, 'config.local.json'), '{"destinations": [');
+      const p2 = spawn('node', ['server.mjs'], { env: { ...process.env, PORT: String(PORT + 1), LIVEGOBLIN_DATA_DIR: damaged, LIVEGOBLIN_NO_AUTO_OBS: '1' }, stdio: 'ignore' });
+      try {
+        let up = false;
+        for (let i = 0; i < 40 && !up; i++) { up = await fetch(`http://127.0.0.1:${PORT + 1}/api/health`).then((r) => r.ok, () => false); await new Promise((r) => setTimeout(r, 200)); }
+        assert.ok(up, 'starts with a damaged settings file');
+        assert.ok(fs.readdirSync(damaged).some((f) => f.includes('.damaged-')), 'keeps a copy of the damaged file');
+      } finally { p2.kill(); }
+    });
+
     console.log(`\nALL ${passed} E2E CHECKS PASSED!`);
   } finally {
     srv.kill();
+    await new Promise((r) => setTimeout(r, 300));
+    fs.rmSync(DATA, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 

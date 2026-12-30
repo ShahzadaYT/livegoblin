@@ -1,6 +1,8 @@
 const chatFeed = document.getElementById('chatFeed');
     const miniList = document.getElementById('miniList');
-    let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, obsHasOverlaySource = false, previewOn = true, previewTimer = null, previewAbort = null, volDebounce = null, bestEncoder = 'h264_nvenc';
+    let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, obsHasOverlaySource = false, previewOn = true;
+    let canvasW = 1920, canvasH = 1080, outputKbps = 6000, destinations = [], goingLive = false, lastObsError = null;
+    let engineStarting = false, obsStartedAt = 0, standalone = { active: false }, multiError = null;
     let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, engineMode = 'obs', verticalScene = 'Vertical Live (9:16)', mobileLayout = 'compact';
     let lastWizardData = null;
     const msgStore = new Map();
@@ -8,11 +10,12 @@ const chatFeed = document.getElementById('chatFeed');
     function showToast(msg, type = 'ok') {
       const wrap = document.getElementById('toastWrap');
       if (!wrap || !msg) return;
+      if ([...wrap.children].some((x) => x.textContent === msg)) return; // same message is already on screen
       const t = document.createElement('div');
       t.className = `toast ${type}`;
       t.textContent = msg;
       wrap.appendChild(t);
-      setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 250); }, 3600);
+      setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 250); }, type === 'ok' ? 3600 : 7000);
     }
 
     function formatDuration(sec) {
@@ -23,8 +26,33 @@ const chatFeed = document.getElementById('chatFeed');
       return `${h}:${m}:${r}`;
     }
 
+    let focusBefore = null;
+    function openModal(id) {
+      focusBefore = document.activeElement;
+      const m = document.getElementById(id);
+      m.classList.add('open');
+      m.querySelector('.modal-head button')?.focus();
+    }
+    function closeModal(id) {
+      const m = document.getElementById(id);
+      if (!m.classList.contains('open')) return;
+      m.classList.remove('open');
+      focusBefore?.focus?.();
+    }
+
+    // Runs `fn` only when the data for that part of the screen changed, so lists do not flicker or lose clicks.
+    const drawn = {};
+    function ifChanged(part, data, fn) {
+      const sig = JSON.stringify(data);
+      if (drawn[part] === sig) return;
+      drawn[part] = sig;
+      fn();
+    }
+
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('div.item-row[tabindex]')) { e.preventDefault(); e.target.click(); }
+      else if (e.key === 'Enter' && e.target.id === 'newSceneNameInput') confirmAddScene();
+      else if (e.key === 'Escape') {
         closeSettings(); closeWizard(); closeSourcePicker(); closeScenePrompt();
       } else if (e.ctrlKey && ['1', '2', '3', '4'].includes(e.key)) {
         const tabs = ['studio', 'widgets', 'multi', 'ai'];
@@ -46,13 +74,13 @@ const chatFeed = document.getElementById('chatFeed');
     }
 
     function openSettings() {
-      document.getElementById('settingsModal').classList.add('open');
+      openModal('settingsModal');
       loadHealthAndDisplay();
       loadMicDevices();
       loadSetupStatus();
       if (obsConnected) loadObsSettings();
     }
-    function closeSettings() { document.getElementById('settingsModal').classList.remove('open'); }
+    function closeSettings() { closeModal('settingsModal'); }
     function switchSetPane(name, btn) {
       document.querySelectorAll('.set-pane').forEach((p) => p.classList.remove('active'));
       document.querySelectorAll('.modal-nav button').forEach((b) => b.classList.remove('active'));
@@ -81,20 +109,18 @@ const chatFeed = document.getElementById('chatFeed');
       const showLocal = stageOverlayOn && !obsNative;
       document.getElementById('stageOv16').style.display = showLocal ? 'block' : 'none';
       document.getElementById('stageOv9').style.display = showLocal ? 'block' : 'none';
-      document.getElementById('overlayToggleBtn').textContent = obsNative ? 'Overlay: OBS' : (stageOverlayOn ? 'Overlay: ON' : 'Overlay: OFF');
+      document.getElementById('overlayToggleBtn').textContent = obsNative ? 'Overlay: on stream' : !stageOverlayOn ? 'Overlay: OFF' : obsConnected ? 'Overlay: only here' : 'Overlay: ON';
+      document.getElementById('overlayToggleBtn').title = !obsNative && obsConnected ? 'Viewers do not see the overlay in this scene. Add it with Sources > Overlay.' : '';
       const hasImg1 = document.getElementById('previewImg1').style.display === 'block';
       document.getElementById('previewPlaceholder').style.display = (!showLocal && !hasImg1) ? 'block' : 'none';
+      document.querySelector('.cam-pip-guide').style.display = hasImg1 ? 'none' : ''; // only a hint for an empty stage
       scaleStageOverlays();
     }
 
     function togglePreview() {
       previewOn = !previewOn;
       document.getElementById('previewToggleBtn').textContent = previewOn ? 'Preview: ON' : 'Preview: OFF';
-      if (previewOn) pollPreview();
-      else {
-        document.getElementById('previewImg1').style.display = 'none';
-        document.getElementById('previewImg2').style.display = 'none';
-      }
+      if (!previewOn) hidePreview();
       syncStageOverlayVisibility();
     }
 
@@ -123,18 +149,17 @@ const chatFeed = document.getElementById('chatFeed');
       const pill = document.getElementById('stageEnginePill');
       const phTitle = document.getElementById('phTitle');
       const phBody = document.getElementById('phBody');
+      const ready = engineMode === 'standalone' || obsConnected;
+      const label = engineMode === 'standalone' ? 'Direct GPU: Ready' : obsConnected ? 'Engine: Ready' : engineStarting ? 'Engine: Starting...' : 'Engine: Stopped';
+      pill.textContent = label;
+      document.getElementById('obsDot').className = 'dot' + (ready ? ' ok' : '');
+      document.getElementById('obsStatusText').textContent = label;
       if (engineMode === 'standalone') {
-        if (pill) pill.textContent = 'Standalone GPU: Ready';
-        if (phTitle) phTitle.textContent = 'Built-In GPU Engine Ready';
-        if (phBody) phBody.innerHTML = 'DXGI Desktop Duplication + NVENC is active. Add destinations in <strong>Multistream</strong> and click <strong>Go Live</strong>.';
-        document.getElementById('obsDot').className = 'dot ok';
-        document.getElementById('obsStatusText').textContent = 'Standalone GPU Ready';
+        phTitle.textContent = 'Direct GPU streaming';
+        phBody.textContent = 'Streams your main monitor as it is, without scenes, camera or overlays. Add a platform in Multistream, then press Go Live.';
       } else {
-        if (pill) pill.textContent = obsConnected ? 'Pro Engine: Ready' : 'Pro Engine: Standby (Click Settings)';
-        if (phTitle) phTitle.textContent = obsConnected ? 'Pro Scene Engine Ready' : 'Pro Scene Engine Standby';
-        if (phBody) phBody.innerHTML = 'Open OBS Studio or switch to <strong>Built-In Standalone (GPU)</strong> in Settings.';
-        document.getElementById('obsDot').className = 'dot' + (obsConnected ? ' ok' : '');
-        document.getElementById('obsStatusText').textContent = obsConnected ? 'Pro Engine Ready' : 'OBS Standby (Use Standalone or Open OBS)';
+        phTitle.textContent = obsConnected ? 'Preview is off or loading' : engineStarting ? 'Starting the built-in engine...' : 'The built-in engine is not running';
+        phBody.textContent = obsConnected ? '' : lastObsError || (engineStarting ? 'This takes a few seconds.' : 'Press Start Built-In Engine under Scenes.');
       }
     }
 
@@ -143,17 +168,18 @@ const chatFeed = document.getElementById('chatFeed');
     }
 
     function openWizard() {
-      document.getElementById('wizardModal').classList.add('open');
+      openModal('wizardModal');
       runWizardScan();
     }
-    function closeWizard() { document.getElementById('wizardModal').classList.remove('open'); }
+    function closeWizard() { closeModal('wizardModal'); }
     async function runWizardScan() {
       document.getElementById('wizLoading').style.display = 'block';
       document.getElementById('wizResults').style.display = 'none';
-      const data = await (await fetch('/api/wizard/auto-optimize')).json();
+      const data = await get('/api/wizard/auto-optimize');
+      if (data.error) return closeWizard();
       lastWizardData = data;
       const hw = data.hardware, rec = data.recommendation;
-      document.getElementById('wizHw').textContent = `${hw.cpuModel} (${hw.cpuCores} threads) · ${hw.ramGb} GB RAM · ${hw.display} · NVENC: ${hw.nvenc ? 'Yes' : 'No'} · OBS: ${hw.obsAvailable ? 'Ready' : 'Not installed'}`;
+      document.getElementById('wizHw').textContent = `${hw.cpuModel} (${hw.cpuCores} threads) · ${hw.ramGb} GB RAM · ${hw.display} · NVIDIA encoder: ${hw.nvenc ? 'Yes' : 'No'} · OBS engine: ${hw.obsAvailable ? 'Ready' : 'Not installed'}`;
       document.getElementById('wizNet').textContent = data.network.tested ? `${data.network.uploadMbps} Mbps measured` : 'Offline / blocked (using safe 12 Mbps baseline)';
       document.getElementById('wizRec').textContent = `${rec.resolution} @ ${rec.fps} FPS · ${rec.bitrateKbps} kbps (${rec.encoder}) · Up to ${rec.maxPlatforms} platforms · Engine: ${rec.engineMode === 'obs' ? 'OBS Pro' : 'Standalone GPU'}`;
       document.getElementById('wizLoading').style.display = 'none';
@@ -163,17 +189,18 @@ const chatFeed = document.getElementById('chatFeed');
       if (!lastWizardData) return;
       const rec = lastWizardData.recommendation;
       const res = await post('/api/wizard/apply', rec);
+      if (res.error) return;
+      setOutputKbps(rec.bitrateKbps);
       if (res.preferences) renderPrefs(res.preferences);
       if (document.getElementById('stRes')) document.getElementById('stRes').value = rec.resolution;
       if (document.getElementById('stFps')) document.getElementById('stFps').value = String(rec.fps);
       closeWizard();
-      document.getElementById('aiStatus').textContent = `Applied ${rec.resolution}@${rec.fps} (${rec.bitrateKbps} kbps)!`;
+      showToast(`Applied ${rec.resolution} at ${rec.fps} FPS, ${rec.bitrateKbps} kbps`);
     }
 
     async function toggleGameMode() {
       const res = await post('/api/hub/preferences', { gameMode: !gameMode });
       renderPrefs(res);
-      schedulePreviewPoll();
     }
 
     async function toggleDualOutput() {
@@ -191,7 +218,7 @@ const chatFeed = document.getElementById('chatFeed');
       const res = await post('/api/obs/dual/setup');
       if (res.preferences) renderPrefs(res.preferences);
       if (res.obs) renderObs(res.obs);
-      pollPreview();
+      if (!res.error) showToast('Vertical scene created');
     }
 
     async function saveDualPrefs() {
@@ -200,49 +227,49 @@ const chatFeed = document.getElementById('chatFeed');
         mobileLayout: document.getElementById('mobileLayoutSelect').value
       });
       renderPrefs(res);
-      pollPreview();
     }
 
-    function schedulePreviewPoll() {
-      if (previewTimer) { clearTimeout(previewTimer); previewTimer = null; }
-      if (!obsConnected || !previewOn || document.hidden) return;
-      const delay = gameMode ? 3500 : 900;
-      previewTimer = setTimeout(async () => {
-        await pollPreview();
-        schedulePreviewPoll();
-      }, delay);
+    function hidePreview() {
+      document.getElementById('previewImg1').style.display = 'none';
+      document.getElementById('previewImg2').style.display = 'none';
     }
-
+    async function loadPreview(img, url) {
+      const { imageData } = await (await fetch(url, { signal: AbortSignal.timeout(3000) })).json();
+      if (!imageData || !previewOn || !obsConnected) return false;
+      img.src = imageData;
+      if (img.style.display !== 'block') { img.style.display = 'block'; syncStageOverlayVisibility(); }
+      return true;
+    }
+    let previewBusy = false;
     async function pollPreview() {
-      const studioActive = document.getElementById('view-studio')?.classList.contains('active');
-      if (!obsConnected || !previewOn || document.hidden || !studioActive) return;
-      if (previewAbort) previewAbort.abort();
-      previewAbort = new AbortController();
-      const timer = setTimeout(() => previewAbort?.abort(), 3000);
+      const studioActive = document.getElementById('view-studio').classList.contains('active');
+      if (previewBusy || !obsConnected || !previewOn || document.hidden || !studioActive) return;
+      previewBusy = true;
       try {
-        const data1 = await (await fetch('/api/obs/preview', { signal: previewAbort.signal })).json();
-        const img1 = document.getElementById('previewImg1');
-        const ph = document.getElementById('previewPlaceholder');
-        if (data1.imageData) { img1.src = data1.imageData; img1.style.display = 'block'; ph.style.display = 'none'; }
+        await loadPreview(document.getElementById('previewImg1'), '/api/obs/preview');
         if (dualOutput) {
-          const vScene = verticalScene || '';
-          const data2 = await (await fetch(`/api/obs/preview?scene=${encodeURIComponent(vScene)}`, { signal: previewAbort.signal })).json();
           const img2 = document.getElementById('previewImg2');
-          const dph = document.getElementById('dualPlaceholder');
-          if (data2.imageData) { img2.src = data2.imageData; img2.style.display = 'block'; dph.style.display = 'none'; }
-          else { img2.style.display = 'none'; dph.style.display = 'block'; }
+          const ok = await loadPreview(img2, `/api/obs/preview?scene=${encodeURIComponent(verticalScene || '')}`);
+          if (!ok) img2.style.display = 'none';
+          document.getElementById('dualPlaceholder').style.display = ok ? 'none' : 'block';
         }
-      } catch {} finally { clearTimeout(timer); }
+      } catch {} finally { previewBusy = false; }
     }
+    // Slower while live or gaming, so the preview never takes power from the stream.
+    (async function previewLoop() {
+      await pollPreview();
+      setTimeout(previewLoop, gameMode ? 3500 : obsStreaming ? 1000 : 350);
+    })();
 
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     }
 
+    let audioCtx = null;
     function playChime() {
       if (!document.getElementById('chimeToggle').checked) return;
       try {
-        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const ctx = (audioCtx ??= new AudioContext());
         const osc = ctx.createOscillator(), gain = ctx.createGain();
         osc.type = 'sine'; osc.frequency.setValueAtTime(660, ctx.currentTime);
         gain.gain.setValueAtTime(0.05, ctx.currentTime);
@@ -263,7 +290,7 @@ const chatFeed = document.getElementById('chatFeed');
       } catch {}
     }
 
-    function appendMessage(m) {
+    function appendMessage(m, isNew = true) {
       msgStore.set(m.id, m);
       while (msgStore.size > 100) msgStore.delete(msgStore.keys().next().value);
       const div = document.createElement('div');
@@ -274,7 +301,7 @@ const chatFeed = document.getElementById('chatFeed');
       div.innerHTML = `
         <div class="msg-top">
           <span><span class="badge ${bClass}">${escapeHtml(label)}</span><strong>${escapeHtml(m.user)}</strong></span>
-          <button class="mini-btn" onclick="pinMsg('${m.id}')">Pin</button>
+          <button class="mini-btn" onclick="pinMsg('${escapeHtml(m.id)}')">Pin</button>
         </div>
         <div>${escapeHtml(m.text)}</div>
       `;
@@ -282,7 +309,7 @@ const chatFeed = document.getElementById('chatFeed');
       while (chatFeed.children.length > 100) chatFeed.removeChild(chatFeed.firstChild);
       requestAnimationFrame(() => { chatFeed.scrollTop = chatFeed.scrollHeight; });
 
-      if (m.isAI) { playChime(); speakAi(m); }
+      if (m.isAI && isNew) { playChime(); speakAi(m); }
     }
 
     let alertCount = 0;
@@ -293,159 +320,194 @@ const chatFeed = document.getElementById('chatFeed');
       mini.className = 'mini-item';
       const tag = String(a.type || 'alert').toUpperCase();
       const bClass = a.type === 'featured' ? 'b-ai' : `b-${a.platform || 'twitch'}`;
-      mini.innerHTML = `<span class="badge ${bClass}">${escapeHtml(tag)}</span><strong>${escapeHtml(a.user || 'Viewer')}</strong> ${escapeHtml(a.detail || '')}`;
+      mini.innerHTML = `<span class="badge ${escapeHtml(bClass)}">${escapeHtml(tag)}</span><strong>${escapeHtml(a.user || 'Viewer')}</strong> ${escapeHtml(a.detail || '')}`;
       miniList.prepend(mini);
       while (miniList.children.length > 20) miniList.removeChild(miniList.lastChild);
       alertCount += 1;
       document.getElementById('miniCount').textContent = `${alertCount} alerts`;
     }
 
+    // One place decides what the ON AIR sign, the timer and the main button show.
+    function renderLive() {
+      const live = obsStreaming || standalone.active;
+      const btn = document.getElementById('btnStream');
+      btn.textContent = goingLive ? 'Connecting...' : live ? 'End Stream' : 'Go Live';
+      btn.disabled = goingLive;
+      btn.className = (live ? 'btn-red' : 'btn-teal') + ' go-live';
+      document.getElementById('onAirPill').classList.toggle('live', live);
+      document.getElementById('onAirLabel').textContent = live ? 'ON AIR' : 'STANDBY';
+      const start = obsStreaming ? obsStartedAt : standalone.startedAt;
+      document.getElementById('streamTimer').textContent = formatDuration(live && start ? Math.floor((Date.now() - start) / 1000) : 0);
+      const pill = document.getElementById('multiStatusPill');
+      const err = standalone.lastError || multiError;
+      pill.textContent = standalone.active ? `LIVE direct GPU (${standalone.resolution} at ${standalone.fps}, ${standalone.targetsCount} platforms)` : obsStreaming ? 'LIVE' : err ? `Stopped: ${err}` : 'Idle';
+      pill.style.color = !live && err ? '#f87171' : 'var(--teal)';
+    }
+    setInterval(renderLive, 1000);
+
+    function fillSelect(sel, values, current, label = (v) => v) {
+      sel.innerHTML = '';
+      values.forEach((v) => {
+        const opt = document.createElement('option');
+        opt.value = v; opt.textContent = label(v); opt.selected = v === current;
+        sel.appendChild(opt);
+      });
+    }
+
     function renderObs(obs) {
+      if (!obs || !Array.isArray(obs.scenes)) return;
       obsConnected = Boolean(obs.connected);
+      engineStarting = obs.engineStatus === 'starting';
+      lastObsError = obs.lastError;
       obsStreaming = Boolean(obs.streaming);
-      obsHasOverlaySource = (obs.sources || []).some((s) => /overlay/i.test(s.sourceName || ''));
+      obsStartedAt = obs.streamStartedAt || 0;
+      canvasW = obs.canvasWidth || 1920;
+      canvasH = obs.canvasHeight || 1080;
+      obsHasOverlaySource = (obs.sources || []).some((s) => s.enabled && /overlay/i.test(s.sourceName || ''));
       studioMode = Boolean(obs.studioMode);
+      if (!obsConnected) hidePreview();
       syncStageOverlayVisibility();
       document.getElementById('studioSwitch').classList.toggle('on', studioMode);
       document.getElementById('studioTransBtn').style.display = studioMode ? 'inline-block' : 'none';
       const vsSel = document.getElementById('verticalSceneSelect');
-      if (vsSel) {
-        if (obs.scenes?.length) {
-          vsSel.style.display = 'inline-block';
-          vsSel.innerHTML = '';
-          obs.scenes.forEach((s) => {
-            const opt = document.createElement('option');
-            opt.value = s; opt.textContent = `9:16: ${s}`;
-            if (s === verticalScene) opt.selected = true;
-            vsSel.appendChild(opt);
-          });
-        } else {
-          vsSel.style.display = 'none';
-        }
-      }
+      vsSel.style.display = obs.scenes.length ? 'inline-block' : 'none';
+      ifChanged('vertical', [obs.scenes, verticalScene], () => fillSelect(vsSel, obs.scenes, verticalScene, (s) => `9:16: ${s}`));
       applyDualUi();
-      document.getElementById('statFps').textContent = obs.fps || 0;
-      document.getElementById('statFrameMs').textContent = `${obs.frameTimeMs || 0} ms`;
-      document.getElementById('statCpu').textContent = `${obs.cpuUsage || 0}%`;
-      document.getElementById('statSkip').textContent = obs.skippedFrames || 0;
-
-      const btnStream = document.getElementById('btnStream');
-      btnStream.textContent = obs.streaming ? 'End Stream' : 'Go Live';
-      btnStream.className = (obs.streaming ? 'btn-red' : 'btn-teal') + ' go-live';
-      document.getElementById('btnRecord').textContent = obs.recording ? 'Stop REC' : 'REC';
-      document.getElementById('btnRecord').className = obs.recording ? 'btn-red' : '';
       document.getElementById('btnVcam').textContent = obs.virtualCam ? 'Stop Virtual Cam' : 'Virtual Cam (TikTok)';
+      renderObsStats(obs);
 
-      if (obs.connected && !previewTimer) {
-        pollPreview().then(schedulePreviewPoll);
-      } else if (!obs.connected && previewTimer) {
-        clearTimeout(previewTimer); previewTimer = null;
-        document.getElementById('previewImg1').style.display = 'none';
-        document.getElementById('previewPlaceholder').style.display = 'block';
-      }
-
-      const tSel = document.getElementById('transitionSelect');
-      if (tSel && obs.transitions?.length) {
-        tSel.innerHTML = '';
-        obs.transitions.forEach((t) => {
-          const opt = document.createElement('option');
-          opt.value = t; opt.textContent = t;
-          if (t === obs.currentTransition) opt.selected = true;
-          tSel.appendChild(opt);
-        });
-      }
+      ifChanged('transitions', [obs.transitions, obs.currentTransition], () => fillSelect(document.getElementById('transitionSelect'), obs.transitions || [], obs.currentTransition));
 
       const scenesBox = document.getElementById('scenesBox');
-      if (obs.scenes?.length) {
+      ifChanged('scenes', [obs.connected, obs.engineStatus, obs.scenes, obs.currentScene, obs.lastError], () => {
         scenesBox.innerHTML = '';
-        (obs.scenes || []).forEach((s) => {
-          const row = document.createElement('div');
-          row.className = 'item-row' + (s === obs.currentScene ? ' active' : '');
-          row.textContent = s;
-          row.onclick = () => post('/api/obs/scene', { sceneName: s });
-          scenesBox.appendChild(row);
-        });
-      } else {
+        if (obs.scenes.length) {
+          obs.scenes.forEach((s) => {
+            const row = document.createElement('div');
+            row.className = 'item-row' + (s === obs.currentScene ? ' active' : '');
+            row.tabIndex = 0; row.setAttribute('role', 'button');
+            row.textContent = s;
+            row.onclick = () => post('/api/obs/scene', { sceneName: s });
+            scenesBox.appendChild(row);
+          });
+          return;
+        }
         const needsAuth = /auth/i.test(obs.lastError || '');
         scenesBox.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:6px">
-            <span style="color:var(--muted);font-size:11px">Built-in OBS engine is on standby.</span>
-            ${obs.lastError ? `<span style="color:#f87171;font-size:11px">${escapeHtml(String(obs.lastError).slice(0, 120))}</span>` : ''}
+            <span style="color:var(--muted);font-size:11px">${engineStarting ? 'Starting the built-in engine...' : 'The built-in engine is not running.'}</span>
+            ${obs.lastError && !engineStarting ? `<span style="color:#f87171;font-size:11px">${escapeHtml(String(obs.lastError).slice(0, 160))}</span>` : ''}
             ${needsAuth ? `<div class="row" style="gap:6px"><input id="inlineObsPass" type="password" placeholder="OBS WebSocket Password" style="flex:1;padding:4px 6px;font-size:11px" /><button class="btn-teal" style="padding:4px 8px;font-size:11px" onclick="connectObsInline()">Connect</button></div>` : ''}
-            <div class="row" style="gap:6px">
-              <button class="btn-teal" style="padding:4px 8px;font-size:11px" onclick="launchObs()">Start Built-In Engine</button>
-              <button class="mini-btn" onclick="connectObs()">Reconnect</button>
-            </div>
+            ${engineStarting ? '' : '<div class="row" style="gap:6px"><button class="btn-teal" style="padding:4px 8px;font-size:11px" onclick="launchObs()">Start Built-In Engine</button></div>'}
           </div>
         `;
-      }
+      });
 
-      const sourcesBox = document.getElementById('sourcesBox');
-      if (obs.sources?.length) {
-        sourcesBox.innerHTML = '';
-        (obs.sources || []).forEach((src) => {
+      renderSources(obs);
+
+      const btnRep = document.getElementById('btnReplay');
+      btnRep.textContent = obs.replayActive ? 'Replay: ON' : 'Replay';
+      btnRep.className = obs.replayActive ? 'btn-teal' : '';
+      renderMixer(obs.audioInputs || []);
+    }
+
+    const ICON = (body) => `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${body}</svg>`;
+    const ICONS = {
+      locked: ICON('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
+      unlocked: ICON('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>'),
+      shown: ICON('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'),
+      hidden: ICON('<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>')
+    };
+    let currentSources = [], currentSceneName = null;
+    function renderSources(obs) {
+      currentSources = obs.sources || [];
+      currentSceneName = obs.currentScene;
+      const box = document.getElementById('sourcesBox');
+      if (!currentSources.length) {
+        clearSelectedSource();
+        drawn.sources = null;
+        if (obsConnected) box.innerHTML = '<span style="color:var(--muted)">This scene is empty. Press + Add.</span>';
+        else renderDetectedSources();
+        return;
+      }
+      if (selectedSource) {
+        const updated = selectedSource.sceneName === currentSceneName && currentSources.find((x) => x.sceneItemId === selectedSource.sceneItemId);
+        if (updated) selectSource(currentSceneName, updated); else clearSelectedSource();
+      }
+      ifChanged('sources', [currentSceneName, currentSources.map((x) => [x.sceneItemId, x.sourceName, x.enabled, x.locked])], () => {
+        box.innerHTML = '';
+        currentSources.forEach((src) => {
           const row = document.createElement('div');
-          const isSel = selectedSource && selectedSource.sceneItemId === src.sceneItemId;
-          row.className = 'item-row' + (isSel ? ' active' : '');
+          row.className = 'item-row' + (selectedSource?.sceneItemId === src.sceneItemId ? ' active' : '');
+          row.dataset.id = src.sceneItemId;
+          row.tabIndex = 0; row.setAttribute('role', 'button');
           row.innerHTML = `
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(src.sourceName)}</span>
             <div class="row" style="gap:4px;flex-shrink:0">
-              <button class="mini-btn" title="Lock/Unlock">${src.locked ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>'}</button>
-              <button class="mini-btn" title="Show/Hide">${src.enabled ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'}</button>
+              <button class="mini-btn" title="${src.locked ? 'Unlock' : 'Lock'}" aria-label="${src.locked ? 'Unlock' : 'Lock'}">${src.locked ? ICONS.locked : ICONS.unlocked}</button>
+              <button class="mini-btn" title="${src.enabled ? 'Hide' : 'Show'}" aria-label="${src.enabled ? 'Hide' : 'Show'}">${src.enabled ? ICONS.shown : ICONS.hidden}</button>
             </div>
           `;
-          row.onclick = () => selectSource(obs.currentScene, src);
-          const btns = row.querySelectorAll('button');
-          btns[0].onclick = (e) => { e.stopPropagation(); post('/api/obs/source-lock', { sceneName: obs.currentScene, sceneItemId: src.sceneItemId, locked: !src.locked }); };
-          btns[1].onclick = (e) => { e.stopPropagation(); post('/api/obs/source-toggle', { sceneName: obs.currentScene, sceneItemId: src.sceneItemId, enabled: !src.enabled }); };
-          sourcesBox.appendChild(row);
+          const at = { sceneName: currentSceneName, sceneItemId: src.sceneItemId };
+          row.onclick = () => { const now = currentSources.find((x) => x.sceneItemId === src.sceneItemId); if (now) selectSource(currentSceneName, now); };
+          const [lock, eye] = row.querySelectorAll('button');
+          lock.onclick = (e) => { e.stopPropagation(); post('/api/obs/source-lock', { ...at, locked: !src.locked }); };
+          eye.onclick = (e) => { e.stopPropagation(); post('/api/obs/source-toggle', { ...at, enabled: !src.enabled }); };
+          box.appendChild(row);
         });
-        if (selectedSource) {
-          const updated = (obs.sources || []).find((s) => s.sceneItemId === selectedSource.sceneItemId);
-          if (updated) selectSource(obs.currentScene, updated, true);
-          else clearSelectedSource();
-        }
-      } else {
-        clearSelectedSource();
-        renderDetectedSources();
-      }
+      });
+    }
 
-      const btnRep = document.getElementById('btnReplay');
-      if (btnRep) {
-        btnRep.textContent = obs.replayActive ? 'Replay: ON' : 'Replay';
-        btnRep.className = obs.replayActive ? 'btn-teal' : '';
+    const volTimers = {};
+    function renderMixer(inputs) {
+      const box = document.getElementById('mixerBox');
+      if (!inputs.length) {
+        drawn.mixer = null;
+        if (obsConnected) box.innerHTML = '<span style="color:var(--muted)">No sound in this scene yet. Press + Add and pick your mic or Desktop Audio.</span>';
+        else renderDetectedMixer();
+        return;
       }
-
-      const mixerBox = document.getElementById('mixerBox');
-      if (obs.audioInputs?.length) {
-        mixerBox.innerHTML = '';
-        (obs.audioInputs || []).forEach((a) => {
+      ifChanged('mixer', inputs.map((a) => a.name), () => {
+        box.innerHTML = '';
+        inputs.forEach((a) => {
           const row = document.createElement('div');
           row.className = 'mixer-row';
-          const pct = Math.round(a.volumeMul * 100);
           row.innerHTML = `
             <div class="mixer-top">
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(a.name)} <span style="color:var(--muted)">(${a.volumeDb} dB)</span></span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(a.name)} <span class="mix-db" style="color:var(--muted)"></span></span>
               <div class="row" style="gap:4px;flex-shrink:0">
-                <button class="mini-btn" title="Apply RNNoise Noise Suppression" onclick="applyAudioFilter('${escapeHtml(a.name).replace(/'/g, "\\'")}', 'rnnoise')">RNNoise</button>
-                <button class="mini-btn" title="Apply Audio Limiter" onclick="applyAudioFilter('${escapeHtml(a.name).replace(/'/g, "\\'")}', 'limiter')">Limiter</button>
-                <button class="mini-btn mute-btn">${a.muted ? 'Muted' : `${pct}%`}</button>
+                <button class="mini-btn" title="Remove background noise (RNNoise)">RNNoise</button>
+                <button class="mini-btn" title="Stop loud peaks (Limiter)">Limiter</button>
+                <button class="mini-btn mute-btn" title="Mute or unmute"></button>
               </div>
             </div>
-            <input type="range" min="0" max="100" value="${pct}" />
+            <input type="range" min="0" max="100" aria-label="Volume of ${escapeHtml(a.name)}" />
             <div class="vu-bar"><div class="vu-fill" data-vu="${escapeHtml(a.name)}" style="width:0%"></div></div>
           `;
-          row.querySelector('.mute-btn').onclick = () => post('/api/obs/audio/mute', { inputName: a.name });
-          row.querySelector('input').oninput = (e) => {
-            clearTimeout(volDebounce);
-            const val = Number(e.target.value) / 100;
-            volDebounce = setTimeout(() => post('/api/obs/audio/volume', { inputName: a.name, volumeMul: val }), 120);
+          const [rn, lim, mute] = row.querySelectorAll('button');
+          rn.onclick = () => applyAudioFilter(a.name, 'rnnoise');
+          lim.onclick = () => applyAudioFilter(a.name, 'limiter');
+          mute.onclick = () => post('/api/obs/audio/mute', { inputName: a.name });
+          const slider = row.querySelector('input');
+          slider.oninput = () => {
+            clearTimeout(volTimers[a.name]);
+            volTimers[a.name] = setTimeout(() => { delete volTimers[a.name]; post('/api/obs/audio/volume', { inputName: a.name, volumeMul: Number(slider.value) / 100 }); }, 120);
           };
-          mixerBox.appendChild(row);
+          slider.onpointerdown = () => { slider.dataset.drag = '1'; };
+          slider.onpointerup = slider.onpointercancel = () => { delete slider.dataset.drag; };
+          box.appendChild(row);
         });
-      } else {
-        renderDetectedMixer();
-      }
+      });
+      // Update the numbers in place, so a slider is never replaced while you drag it.
+      inputs.forEach((a, i) => {
+        const row = box.children[i];
+        const pct = Math.round(a.volumeMul * 100);
+        row.dataset.kind = a.kind || '';
+        row.querySelector('.mix-db').textContent = `(${a.volumeDb} dB)`;
+        row.querySelector('.mute-btn').textContent = a.muted ? 'Muted' : `${pct}%`;
+        const slider = row.querySelector('input');
+        if (!slider.dataset.drag && !volTimers[a.name]) slider.value = pct;
+      });
     }
 
     async function connectObsInline() {
@@ -486,6 +548,8 @@ const chatFeed = document.getElementById('chatFeed');
       try {
         const res = await fetch(`/api/devices/detect${force ? '?refresh=1' : ''}`);
         detectedDevices = await res.json();
+        const st = document.getElementById('stAudio'), had = st.value;
+        fillSelect(st, ['', ...(detectedDevices.audioDevices || [])], had, (v) => v || 'No sound');
         renderDetectedSources();
         renderDetectedMixer();
       } catch {}
@@ -493,6 +557,7 @@ const chatFeed = document.getElementById('chatFeed');
     loadDetectedDevices();
 
     function renderAi(ai) {
+      if (!ai || ai.error) return;
       aiPaused = Boolean(ai.paused);
       aiAutoBanter = Boolean(ai.autoBanter);
       document.getElementById('pauseBtn').textContent = aiPaused ? 'Resume AI' : 'Pause AI';
@@ -514,7 +579,7 @@ const chatFeed = document.getElementById('chatFeed');
     }
 
     function renderMic(mic) {
-      lastMicState = mic || lastMicState;
+      if (mic && !mic.error) lastMicState = mic;
       micRunning = Boolean(lastMicState.running);
       document.getElementById('micQuickBtn').textContent = micRunning ? 'Stop Mic' : 'Start Mic';
       document.getElementById('micTabBtn').textContent = micRunning ? 'Stop Mic Listener' : 'Start Mic Listener';
@@ -525,7 +590,7 @@ const chatFeed = document.getElementById('chatFeed');
 
     const KEY_DASHBOARDS = {
       twitch: 'https://dashboard.twitch.tv/settings/stream',
-      youtube: 'https://studio.youtube.com/channel/UC/livestreaming',
+      youtube: 'https://www.youtube.com/live_dashboard',
       kick: 'https://kick.com/dashboard/settings/stream',
       facebook: 'https://www.facebook.com/live/producer',
       tiktok: 'https://livecenter.tiktok.com/'
@@ -555,17 +620,20 @@ const chatFeed = document.getElementById('chatFeed');
       youtube: 'rtmp://a.rtmp.youtube.com/live2',
       kick: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app',
       facebook: 'rtmps://live-api-s.facebook.com:443/rtmp/',
-      tiktok: 'rtmp://push.tiktok.com/live/',
+      tiktok: '', // TikTok gives every creator their own server address next to the key
       custom: ''
     };
     function fillDestServer() {
       const p = document.getElementById('destPlatform').value;
       document.getElementById('destServer').value = RTMP_SERVERS[p] || '';
-      if (!document.getElementById('destName').value) document.getElementById('destName').value = p.toUpperCase();
+      document.getElementById('destServer').placeholder = p === 'tiktok' ? 'Copy the server address from TikTok LIVE Center' : 'rtmp://...';
+      const name = document.getElementById('destName');
+      if (!name.value || Object.hasOwn(RTMP_SERVERS, name.value.toLowerCase())) name.value = p.toUpperCase();
     }
     function renderDestinations(list) {
       const box = document.getElementById('destList');
-      if (!box) return;
+      if (!box || !Array.isArray(list)) return;
+      destinations = list;
       box.innerHTML = (list || []).length ? '' : '<div style="color:var(--muted);font-size:12px">No destinations added yet.</div>';
       let enabledCount = 0;
       (list || []).forEach((d) => {
@@ -573,7 +641,7 @@ const chatFeed = document.getElementById('chatFeed');
         const row = document.createElement('div');
         row.className = 'item-row';
         row.innerHTML = `
-          <span><span class="badge b-${d.platform}">${escapeHtml(d.platform)}</span><strong>${escapeHtml(d.name)}</strong> <span style="color:var(--muted);font-size:11px">${escapeHtml(d.keyMasked)}</span></span>
+          <span><span class="badge b-${escapeHtml(d.platform)}">${escapeHtml(d.platform)}</span><strong>${escapeHtml(d.name)}</strong> <span style="color:var(--muted);font-size:11px">${d.keyUnreadable ? 'Key cannot be read on this PC. Delete and add it again.' : escapeHtml(d.keyMasked)}</span></span>
           <div class="row" style="gap:4px">
             <button class="mini-btn">${d.enabled ? 'ON' : 'OFF'}</button>
             <button class="mini-btn" style="color:var(--red)">Del</button>
@@ -584,18 +652,18 @@ const chatFeed = document.getElementById('chatFeed');
         btns[1].onclick = async () => renderDestinations((await post('/api/multistream/destinations/delete', { id: d.id })).destinations);
         box.appendChild(row);
       });
-      document.getElementById('bwEstimate').textContent = `${enabledCount} enabled (~${enabledCount * 6} Mbps est. upload @ 6 Mbps each)`;
+      document.getElementById('bwEstimate').textContent = `${enabledCount} enabled (needs about ${((enabledCount * (outputKbps + 160)) / 1000).toFixed(1)} Mbps upload)`;
     }
+    function setOutputKbps(kbps) { if (kbps) { outputKbps = kbps; renderDestinations(destinations); } }
     function renderMultistream(ms) {
-      if (!ms) return;
-      const el = document.getElementById('multiStatusPill');
-      if (el) el.textContent = ms.active ? `LIVE (${ms.mode}, ${ms.targetsCount} targets)` : `Idle${ms.lastError ? ` · ${ms.lastError}` : ''}`;
+      if (!ms || ms.error) return;
+      multiError = ms.lastError;
+      renderLive();
     }
     function renderStandalone(st) {
-      if (!st) return;
-      const el = document.getElementById('multiStatusPill');
-      if (el && st.active) el.textContent = `STANDALONE LIVE (${st.resolution}@${st.fps}, ${st.targetsCount} targets)`;
-      else if (el && !st.active && st.lastError) el.textContent = `Idle · ${st.lastError}`;
+      if (!st || st.error) return;
+      standalone = st;
+      renderLive();
     }
     async function addDestination() {
       const res = await post('/api/multistream/destinations', {
@@ -608,43 +676,13 @@ const chatFeed = document.getElementById('chatFeed');
       document.getElementById('destKey').value = '';
       renderDestinations(res.destinations);
     }
-    async function startMultistream() {
-      const mode = document.getElementById('multiEngineMode')?.value || 'obs';
-      if (mode === 'standalone') {
-        const res = await post('/api/standalone/start', {
-          resolution: document.getElementById('stRes').value,
-          fps: Number(document.getElementById('stFps').value),
-          encoder: 'h264_nvenc',
-          audioDevice: document.getElementById('stAudio').value
-        });
-        if (res.error) return showToast(res.error, 'err');
-        renderStandalone(res);
-      } else {
-        const res = await post('/api/multistream/start');
-        if (res.error) return showToast(res.error, 'err');
-        renderMultistream(res);
-      }
-    }
     async function installPortableObs() {
       const rt = await post('/api/runtime/install-obs');
       document.getElementById('runtimeStatusBox').textContent = `${rt.status}: ${rt.message}`;
     }
-    async function loadStandaloneAudio() {
-      try {
-        const res = await (await fetch('/api/standalone/audio-devices')).json();
-        const sel = document.getElementById('stAudio');
-        sel.innerHTML = '<option value="">Silent Fallback</option>';
-        (res.devices || []).forEach((name) => {
-          const opt = document.createElement('option');
-          opt.value = name; opt.textContent = name;
-          sel.appendChild(opt);
-        });
-      } catch {}
-    }
-    loadStandaloneAudio();
-    async function stopMultistream() {
-      renderStandalone(await post('/api/standalone/stop'));
-      renderMultistream(await post('/api/multistream/stop'));
+    async function stopLive() {
+      if (standalone.active) renderStandalone(await post('/api/standalone/stop'));
+      if (obsStreaming) renderMultistream(await post('/api/multistream/stop'));
     }
     async function loadObsPlugins() {
       try {
@@ -661,30 +699,18 @@ const chatFeed = document.getElementById('chatFeed');
       document.getElementById('ssnStatusText').textContent = ssn.connected ? `SSN: Connected (${ssn.url})` : `SSN: Disconnected${ssn.lastError ? ` — ${ssn.lastError}` : ''}`;
     }
 
-    function renderChatBridge(cb) {
-      if (!cb) return;
-      const inp = document.getElementById('twitchChannelInput');
-      if (inp && cb.twitchChannel && !inp.value) inp.value = cb.twitchChannel;
-      const el = document.getElementById('twitchBridgeStatus');
-      if (el) {
-        el.textContent = cb.twitchConnected
-          ? `Twitch Chat: Connected (#${cb.twitchChannel})`
-          : `Twitch Chat: Disconnected${cb.lastError ? ` — ${cb.lastError}` : ''}`;
-        el.style.color = cb.twitchConnected ? 'var(--teal)' : 'var(--muted)';
-      }
-      const kInp = document.getElementById('kickChannelInput');
-      if (kInp && cb.kickChannel && !kInp.value) kInp.value = cb.kickChannel;
-      const kEl = document.getElementById('kickBridgeStatus');
-      if (kEl) {
-        kEl.textContent = cb.kickConnected ? `Kick Chat: Connected (${cb.kickChannel})` : 'Kick Chat: Disconnected';
-        kEl.style.color = cb.kickConnected ? 'var(--teal)' : 'var(--muted)';
-      }
-      const yInp = document.getElementById('ytVideoInput');
-      if (yInp && cb.youtubeVideoId && !yInp.value) yInp.value = cb.youtubeVideoId;
-      const yEl = document.getElementById('ytBridgeStatus');
-      if (yEl) {
-        yEl.textContent = cb.youtubeConnected ? `YouTube Chat: Connected (${cb.youtubeVideoId})` : 'YouTube Chat: Disconnected';
-        yEl.style.color = cb.youtubeConnected ? 'var(--teal)' : 'var(--muted)';
+    function renderChatBridge(cb, connecting = '') {
+      if (!cb || cb.error) return;
+      for (const [name, label, input, status, value] of [
+        ['twitch', 'Twitch', 'twitchChannelInput', 'twitchBridgeStatus', cb.twitchChannel],
+        ['kick', 'Kick', 'kickChannelInput', 'kickBridgeStatus', cb.kickChannel],
+        ['youtube', 'YouTube', 'ytVideoInput', 'ytBridgeStatus', cb.youtubeVideoId]
+      ]) {
+        const inp = document.getElementById(input), el = document.getElementById(status);
+        if (value && !inp.value) inp.value = value;
+        const on = cb[`${name}Connected`], err = cb[`${name}Error`];
+        el.textContent = `${label} Chat: ${on ? `Connected (${value})` : err ? `Not connected. ${err}` : connecting === name ? 'Connecting...' : 'Disconnected'}`;
+        el.style.color = on ? 'var(--teal)' : err ? '#f87171' : 'var(--muted)';
       }
     }
 
@@ -714,52 +740,51 @@ const chatFeed = document.getElementById('chatFeed');
     }
 
     async function saveReplayClip() {
-      const r = await post('/api/obs/replay/save');
-      if (r.error) showToast(r.error, 'warn');
-      else showToast('Saved 30s Replay Clip!');
+      await post('/api/obs/replay/save'); // OBS reports the file name when the clip is really on disk
     }
 
     async function connectKickChat() {
       const r = await post('/api/chat/kick/connect', { channel: document.getElementById('kickChannelInput').value });
-      if (r.error) showToast(r.error, 'err');
-      else renderChatBridge(r);
+      renderChatBridge(r, 'kick');
     }
     async function disconnectKickChat() { renderChatBridge(await post('/api/chat/kick/disconnect')); }
     async function connectYtChat() {
       const r = await post('/api/chat/youtube/connect', { videoId: document.getElementById('ytVideoInput').value });
-      if (r.error) showToast(r.error, 'err');
-      else renderChatBridge(r);
+      renderChatBridge(r, 'youtube');
     }
     async function disconnectYtChat() { renderChatBridge(await post('/api/chat/youtube/disconnect')); }
 
     let selectedSource = null;
-    function selectSource(sceneName, src, silent = false) {
-      selectedSource = { sceneName, ...src };
-      document.getElementById('sourceInspectorBar')?.classList.add('open');
-      const nm = document.getElementById('inspectorName');
-      if (nm) nm.textContent = `Layer: ${src.sourceName}`;
-      const box = document.getElementById('canvasSelectBox');
+    let dragMode = null;
+    // Where the OBS canvas sits inside the preview frame, also when the canvas is not 16:9.
+    function canvasMap() {
       const f1 = document.getElementById('previewFrame1');
-      if (box && f1 && src.transform && f1.clientWidth > 0) {
-        const sx = f1.clientWidth / 1920;
-        const sy = f1.clientHeight / 1080;
-        const t = src.transform;
-        const w = Math.max(24, (t.width || (t.sourceWidth || 320) * (t.scaleX || 1)) * sx);
-        const h = Math.max(24, (t.height || (t.sourceHeight || 180) * (t.scaleY || 1)) * sy);
-        box.style.left = `${(t.positionX || 0) * sx}px`;
-        box.style.top = `${(t.positionY || 0) * sy}px`;
-        box.style.width = `${w}px`;
-        box.style.height = `${h}px`;
-        box.style.display = 'block';
-      }
-      if (!silent) {
-        document.querySelectorAll('#sourcesBox .item-row').forEach((r) => {
-          r.classList.toggle('active', r.textContent.includes(src.sourceName));
-        });
-      }
+      const s = Math.min(f1.clientWidth / canvasW, f1.clientHeight / canvasH) || 0;
+      return { s, x: (f1.clientWidth - canvasW * s) / 2, y: (f1.clientHeight - canvasH * s) / 2 };
+    }
+    function placeSelectBox() {
+      const box = document.getElementById('canvasSelectBox');
+      const t = selectedSource?.transform, m = canvasMap();
+      if (!t || !m.s || dragMode) return;
+      box.style.left = `${m.x + t.positionX * m.s}px`;
+      box.style.top = `${m.y + t.positionY * m.s}px`;
+      box.style.width = `${Math.max(24, t.width * m.s)}px`;
+      box.style.height = `${Math.max(24, t.height * m.s)}px`;
+      box.style.display = 'block';
+      box.style.cursor = selectedSource.locked ? 'not-allowed' : 'move';
+    }
+    window.addEventListener('resize', placeSelectBox);
+    function selectSource(sceneName, src) {
+      selectedSource = { sceneName, ...src };
+      document.getElementById('sourceInspectorBar').classList.add('open');
+      document.getElementById('inspectorName').textContent = `Layer: ${src.sourceName}${src.locked ? ' (locked)' : ''}`;
+      placeSelectBox();
+      document.querySelectorAll('#sourcesBox .item-row').forEach((r) => r.classList.toggle('active', r.dataset.id === String(src.sceneItemId)));
     }
     function clearSelectedSource() {
+      if (!selectedSource) return;
       selectedSource = null;
+      document.querySelectorAll('#sourcesBox .item-row').forEach((r) => r.classList.remove('active'));
       document.getElementById('sourceInspectorBar')?.classList.remove('open');
       const box = document.getElementById('canvasSelectBox');
       if (box) box.style.display = 'none';
@@ -785,34 +810,34 @@ const chatFeed = document.getElementById('chatFeed');
     (function initCanvasDrag() {
       const box = document.getElementById('canvasSelectBox');
       const handle = document.getElementById('canvasResizeHandle');
-      const f1 = document.getElementById('previewFrame1');
-      if (!box || !handle || !f1) return;
-      let mode = null, startX = 0, startY = 0, origL = 0, origT = 0, origW = 0, origH = 0;
+      let startX = 0, startY = 0, origL = 0, origT = 0, origW = 0, origH = 0;
       box.addEventListener('pointerdown', (e) => {
         if (!selectedSource) return;
-        mode = e.target === handle ? 'resize' : 'move';
+        if (selectedSource.locked) return showToast('This layer is locked. Unlock it under Sources to move it.', 'warn');
+        e.preventDefault(); // otherwise the browser drags selected text or the picture and cancels ours
+        dragMode = e.target === handle ? 'resize' : 'move';
         startX = e.clientX; startY = e.clientY;
         origL = parseFloat(box.style.left || 0); origT = parseFloat(box.style.top || 0);
         origW = box.offsetWidth; origH = box.offsetHeight;
         box.setPointerCapture(e.pointerId);
       });
       box.addEventListener('pointermove', (e) => {
-        if (!mode) return;
+        if (!dragMode) return;
         const dx = e.clientX - startX, dy = e.clientY - startY;
-        if (mode === 'move') { box.style.left = `${origL + dx}px`; box.style.top = `${origT + dy}px`; }
-        else { box.style.width = `${Math.max(24, origW + dx)}px`; box.style.height = `${Math.max(24, origH + dy)}px`; }
-      });
-      box.addEventListener('pointerup', async () => {
-        if (!mode || !selectedSource || !f1.clientWidth) { mode = null; return; }
-        const sx = 1920 / f1.clientWidth, sy = 1080 / f1.clientHeight;
-        if (mode === 'move') {
-          await transformSelectedSource({ positionX: Math.round(parseFloat(box.style.left) * sx), positionY: Math.round(parseFloat(box.style.top) * sy) });
-        } else {
-          const t = selectedSource.transform || {};
-          const sw = t.sourceWidth || 1920, sh = t.sourceHeight || 1080;
-          await transformSelectedSource({ scaleX: (parseFloat(box.style.width) * sx) / sw, scaleY: (parseFloat(box.style.height) * sy) / sh });
+        if (dragMode === 'move') { box.style.left = `${origL + dx}px`; box.style.top = `${origT + dy}px`; }
+        else { // keeps the shape; hold Shift to stretch
+          const w = Math.max(24, origW + dx);
+          box.style.width = `${w}px`; box.style.height = `${e.shiftKey ? Math.max(24, origH + dy) : (w * origH) / origW}px`;
         }
-        mode = null;
+      });
+      box.addEventListener('pointercancel', () => { dragMode = null; placeSelectBox(); });
+      box.addEventListener('pointerup', async () => {
+        const mode = dragMode, m = canvasMap(), t = selectedSource?.transform;
+        dragMode = null;
+        const moved = Math.abs(parseFloat(box.style.left) - origL) + Math.abs(parseFloat(box.style.top) - origT) + Math.abs(box.offsetWidth - origW) + Math.abs(box.offsetHeight - origH) > 2;
+        if (!mode || !t || !m.s || !moved) return;
+        if (mode === 'move') await transformSelectedSource({ positionX: Math.round((parseFloat(box.style.left) - m.x) / m.s), positionY: Math.round((parseFloat(box.style.top) - m.y) / m.s) });
+        else await transformSelectedSource({ scaleX: parseFloat(box.style.width) / m.s / (t.sourceWidth || canvasW), scaleY: parseFloat(box.style.height) / m.s / (t.sourceHeight || canvasH) });
       });
     })();
 
@@ -840,10 +865,14 @@ const chatFeed = document.getElementById('chatFeed');
       if (e.key === 'F9') { e.preventDefault(); saveReplayClip(); }
       else if (e.key === 'F10') {
         e.preventDefault();
-        const firstMute = document.querySelector('#mixerBox .mute-btn');
-        if (firstMute) firstMute.click();
+        toggleMicMute();
       }
     });
+
+    function toggleMicMute() {
+      const btn = document.querySelector('#mixerBox .mixer-row[data-kind="wasapi_input_capture"] .mute-btn');
+      if (btn) btn.click(); else showToast('There is no microphone in this scene.', 'warn');
+    }
 
     function renderSetupState(st) {
       if (!st) return;
@@ -873,6 +902,7 @@ const chatFeed = document.getElementById('chatFeed');
     }
 
     function renderPrefs(p) {
+      if (!p || p.error) return;
       confirmGoLive = p.confirmGoLive !== false;
       dualOutput = Boolean(p.dualOutput);
       gameMode = Boolean(p.gameMode);
@@ -888,6 +918,7 @@ const chatFeed = document.getElementById('chatFeed');
     function renderObsStats(s) {
       if (!s) return;
       obsStreaming = Boolean(s.streaming);
+      obsStartedAt = s.streamStartedAt || 0;
       document.getElementById('statFps').textContent = s.fps || 0;
       const fmEl = document.getElementById('statFrameMs');
       const fm = Number(s.frameTimeMs || 0);
@@ -895,53 +926,60 @@ const chatFeed = document.getElementById('chatFeed');
       fmEl.className = 'mono ' + (fm <= 5 ? 't-ok' : fm <= 12 ? 't-warn' : 't-bad');
       drawSparkline(fm);
       document.getElementById('statCpu').textContent = `${s.cpuUsage || 0}%`;
-      document.getElementById('statSkip').textContent = s.skippedFrames || 0;
+      document.getElementById('statSkip').textContent = `${s.skippedFrames || 0}${obsStreaming ? ` · lost on network ${s.droppedPct || 0}%` : ''}${s.reconnecting ? ' · RECONNECTING' : ''}`;
       if (s.ramMb) document.getElementById('statRam').textContent = `${s.ramMb} MB`;
-      const pill = document.getElementById('onAirPill');
-      const lbl = document.getElementById('onAirLabel');
-      const tmr = document.getElementById('streamTimer');
-      if (pill && lbl && tmr) {
-        pill.classList.toggle('live', obsStreaming);
-        lbl.textContent = obsStreaming ? 'ON AIR' : 'STANDBY';
-        tmr.textContent = formatDuration(s.streamDurationSec || 0);
-      }
-      const btnStream = document.getElementById('btnStream');
-      btnStream.textContent = s.streaming ? 'End Stream' : 'Go Live';
-      btnStream.className = (s.streaming ? 'btn-red' : 'btn-teal') + ' go-live';
+      renderLive();
       document.getElementById('btnRecord').textContent = s.recording ? 'Stop REC' : 'REC';
       document.getElementById('btnRecord').className = s.recording ? 'btn-red' : '';
     }
 
-    async function post(url, body) {
-      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-      return r.json();
+    // Every failed action shows its reason here, so nothing fails silently.
+    async function request(url, opts) {
+      let res;
+      try { res = await (await fetch(url, opts)).json(); } catch { res = { error: 'LiveGoblin is not answering. It may be restarting.' }; }
+      if (res?.error) showToast(res.error, 'err');
+      return res || {};
     }
+    function get(url) { return request(url); }
+    function post(url, body) { return request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }); }
 
-    function launchObs() { post('/api/obs/launch'); }
-    function connectObs() { post('/api/obs/connect', { url: document.getElementById('obsUrl').value, password: document.getElementById('obsPass').value }); }
-    function obsAction(action) { post('/api/obs/action', { action }); }
+    async function launchObs() { renderObs((await post('/api/obs/launch')).obs); }
+    async function connectObs() {
+      const r = await post('/api/obs/connect', { url: document.getElementById('obsUrl').value.trim(), password: document.getElementById('obsPass').value });
+      if (!r.error) showToast('Connected to OBS');
+      renderObs(r);
+    }
+    function obsAction(action) { return post('/api/obs/action', { action }); }
     async function handleGoLive() {
-      if (engineMode === 'standalone') {
-        if (confirmGoLive && !confirm('Start Standalone GPU stream to all enabled destinations?')) return;
-        const res = await post('/api/standalone/start', {
-          resolution: document.getElementById('stRes')?.value || '1920x1080',
-          fps: Number(document.getElementById('stFps')?.value || 60),
-          encoder: bestEncoder || 'h264_nvenc',
-          audioDevice: document.getElementById('stAudio')?.value || ''
-        });
-        if (res.error) showToast(res.error, 'err');
-        else { renderStandalone(res); showToast('Standalone stream started!'); }
+      if (goingLive) return;
+      if (obsStreaming || standalone.active) {
+        if (!confirmGoLive || confirm('End the stream for all platforms?')) await stopLive();
         return;
       }
-      if (!obsConnected) return showToast('Built-in OBS engine is on standby. Click Start Built-In Engine in Scenes.', 'warn');
-      if (confirmGoLive && !obsStreaming && !confirm('Start streaming live to your configured OBS destinations?')) return;
-      obsAction('toggleStream');
+      const targets = destinations.filter((d) => d.enabled && d.hasKey);
+      const direct = engineMode === 'standalone';
+      if (!direct && !obsConnected) return showToast('The built-in engine is not running yet. Press Start Built-In Engine under Scenes.', 'warn');
+      const savedKey = !direct && !targets.length && (await get('/api/obs/settings')).stream?.hasKey;
+      if (!targets.length && !savedKey) {
+        switchView('multi', document.querySelectorAll('.tab-btn')[2]);
+        return showToast('Add a platform and its stream key first.', 'warn');
+      }
+      if (confirmGoLive && !confirm(`Go live now on ${targets.map((d) => d.name).join(', ') || 'your saved OBS stream key'}?`)) return;
+      goingLive = true;
+      renderLive();
+      const res = direct
+        ? await post('/api/standalone/start', { resolution: document.getElementById('stRes').value, fps: Number(document.getElementById('stFps').value), audioDevice: document.getElementById('stAudio').value })
+        : targets.length ? await post('/api/multistream/start') : await obsAction('toggleStream');
+      goingLive = false;
+      if (!res.error) showToast('You are live!');
+      if (direct) renderStandalone(res);
+      renderLive();
     }
     function promptAddScene() {
-      document.getElementById('scenePromptModal').classList.add('open');
+      openModal('scenePromptModal');
       document.getElementById('newSceneNameInput').focus();
     }
-    function closeScenePrompt() { document.getElementById('scenePromptModal').classList.remove('open'); }
+    function closeScenePrompt() { closeModal('scenePromptModal'); }
     async function confirmAddScene() {
       const name = document.getElementById('newSceneNameInput').value.trim();
       if (!name) return showToast('Enter a scene name.', 'warn');
@@ -951,40 +989,42 @@ const chatFeed = document.getElementById('chatFeed');
       else showToast(`Scene "${name}" created`);
     }
     function openSourcePicker() {
-      document.getElementById('sourcePickerModal').classList.add('open');
+      openModal('sourcePickerModal');
+      const sel = document.getElementById('addSourceKind');
+      document.getElementById('addPresetBtn').textContent = `Add preset: ${sel.options[sel.selectedIndex].text}`;
       renderSourcePickerList();
     }
-    function closeSourcePicker() { document.getElementById('sourcePickerModal').classList.remove('open'); }
+    function closeSourcePicker() { closeModal('sourcePickerModal'); }
     async function refreshSourcePicker() { await loadDetectedDevices(true); renderSourcePickerList(); }
     function renderSourcePickerList() {
       const list = document.getElementById('sourcePickerList');
       if (!list) return;
       list.innerHTML = '';
-      const addItem = (tag, label, kind, name, settings = {}) => {
+      const addItem = (tag, label, kind, name, deviceHint) => {
         const btn = document.createElement('button');
         btn.className = 'item-row';
         btn.style.width = '100%';
         btn.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="badge b-tiktok">${tag}</span>${escapeHtml(label)}</span><span style="color:var(--teal);font-size:11px">+ Add</span>`;
         btn.onclick = async () => {
-          const r = await post('/api/obs/source/add', { kind, sourceName: name, settings });
-          if (r.error) showToast(r.error, 'err');
-          else { showToast(`Added "${name}"`); closeSourcePicker(); }
+          const r = await post('/api/obs/source/add', { kind, sourceName: name, deviceHint });
+          if (!r.error) { showToast(`Added "${name}"`); closeSourcePicker(); }
         };
         list.appendChild(btn);
       };
-      (detectedDevices.videoDevices || []).forEach((v) => addItem('WEBCAM', v, 'webcam', `Cam: ${v}`, { video_device_id: v }));
-      (detectedDevices.monitors || []).forEach((m, i) => addItem('SCREEN', `Monitor ${i + 1} (${m.width}x${m.height})`, 'display', `Display ${i + 1}`, { monitor: i }));
-      (detectedDevices.windows || []).slice(0, 8).forEach((w) => addItem('WINDOW', `${w.process} — ${w.title}`, 'window', `${w.process}`, {}));
-      (detectedDevices.audioDevices || []).forEach((a) => addItem('MIC', a, 'mic', `Mic: ${a}`, {}));
+      (detectedDevices.videoDevices || []).forEach((v) => addItem('WEBCAM', v, 'webcam', `Cam: ${v}`, v));
+      (detectedDevices.monitors || []).forEach((m, i) => addItem('SCREEN', `Monitor ${i + 1} (${m.width}x${m.height})`, 'display', `Display ${i + 1}`, m.name));
+      (detectedDevices.windows || []).forEach((w) => addItem('WINDOW', `${w.process} — ${w.title}`, 'window', `${w.process}`, { title: w.title, process: w.process }));
+      (detectedDevices.audioDevices || []).forEach((a) => addItem('MIC', a, 'mic', `Mic: ${a}`, a));
       if (!list.children.length) list.innerHTML = '<span style="color:var(--muted)">No devices scanned yet—click Refresh Devices.</span>';
     }
-    function createStarterScenes() { post('/api/obs/scene/starter'); showToast('Starter 1080p60 scenes synced'); }
+    async function createStarterScenes() { const r = await post('/api/obs/scene/starter'); if (!r.error) showToast('Starter scenes are ready'); }
     async function addSelectedSource() {
       const kind = document.getElementById('addSourceKind').value;
+      if (kind === 'window') return showToast('Pick the window from the list above.', 'warn');
       const names = { game: 'Game Capture', window: 'Window Capture', display: 'Display Capture', webcam: 'Webcam', mic: 'Mic Audio', desktop: 'Desktop Audio', browser: 'LiveGoblin Overlay', text: 'Label' };
       const r = await post('/api/obs/source/add', { kind, sourceName: names[kind] || kind });
       if (r.error) showToast(r.error, 'err');
-      else showToast(`Added ${names[kind] || kind}`);
+      else { showToast(`Added ${names[kind] || kind}`); closeSourcePicker(); }
     }
     async function loadHealthAndDisplay() {
       try {
@@ -996,11 +1036,9 @@ const chatFeed = document.getElementById('chatFeed');
         document.getElementById('healthBox').textContent =
           `Backend OK · RAM: ${h.memoryMb} MB · Engine: ${h.standaloneEngine} · OBS: ${h.obsConnected ? 'Connected' : 'Disconnected'} · Mic: ${h.micStatus} · AI: ${h.aiProvider}`;
         document.getElementById('runtimeStatusBox').textContent =
-          `Portable OBS: ${rt.portableObsInstalled ? 'Installed' : 'Not installed'} · System OBS: ${rt.systemObsInstalled ? 'Installed' : 'Not installed'}${rt.message ? ` · ${rt.message}` : ''}`;
+          `Built-in OBS engine: ${rt.portableObsInstalled ? 'Ready, nothing to install' : `Not installed${rt.message ? ` · ${rt.message}` : ''}`}`;
+        document.getElementById('installObsBtn').style.display = rt.portableObsInstalled ? 'none' : '';
         document.getElementById('displayDetectedInfo').textContent = `Detected Primary Monitor: ${d.width}x${d.height}`;
-        const baseOpt = `${d.width}x${d.height}`;
-        const sel = document.getElementById('vidBase');
-        if ([...sel.options].some((o) => o.value === baseOpt)) sel.value = baseOpt;
       } catch {}
     }
 
@@ -1060,14 +1098,14 @@ const chatFeed = document.getElementById('chatFeed');
     }
     async function testAllWidgets() {
       await post('/api/overlay/test-widgets');
-      document.getElementById('aiStatus').textContent = 'Test Widgets fired to overlay!';
+      showToast('Test widgets sent to the overlay');
     }
     async function applyCustomScaling() {
       const [bw, bh] = document.getElementById('vidBase').value.split('x').map(Number);
       const [ow, oh] = document.getElementById('vidOutput').value.split('x').map(Number);
       const fps = Number(document.getElementById('vidFps').value);
       const res = await post('/api/obs/settings/video', { baseWidth: bw, baseHeight: bh, outputWidth: ow, outputHeight: oh, fps });
-      document.getElementById('settingsMsg').textContent = res.error || `Applied ${bw}x${bh} → ${ow}x${oh} @ ${fps} FPS (Rec. Bitrate: ${res.recommendedBitrateKbps} kbps)`;
+      document.getElementById('settingsMsg').textContent = res.error || `Applied ${bw}x${bh} → ${ow}x${oh} @ ${fps} FPS (bitrate ${res.recommendedBitrateKbps} kbps)`;
       if (!res.error) loadObsSettings();
     }
 
@@ -1075,6 +1113,12 @@ const chatFeed = document.getElementById('chatFeed');
       const s = await (await fetch('/api/obs/settings')).json();
       if (s.connected) {
         document.getElementById('currentVideoInfo').textContent = `OBS Active: Canvas ${s.video.baseWidth}x${s.video.baseHeight} → Output ${s.video.outputWidth}x${s.video.outputHeight} @ ${s.video.fps} FPS`;
+        for (const [id, v] of [['vidBase', `${s.video.baseWidth}x${s.video.baseHeight}`], ['vidOutput', `${s.video.outputWidth}x${s.video.outputHeight}`], ['vidFps', String(s.video.fps)]]) {
+          const sel = document.getElementById(id);
+          if (![...sel.options].some((o) => o.value === v)) sel.add(new Option(v, v));
+          sel.value = v;
+        }
+        setOutputKbps(s.output?.bitrateKbps);
         document.getElementById('rtmpServer').value = s.stream.server || '';
       }
     }
@@ -1084,7 +1128,7 @@ const chatFeed = document.getElementById('chatFeed');
         autoRecordOnLive: document.getElementById('prefAutoRecord').checked
       });
       renderPrefs(res);
-      document.getElementById('settingsMsg').textContent = 'Preferences saved.';
+      document.getElementById('settingsMsg').textContent = res.error || 'Preferences saved.';
     }
     async function saveStreamSettings() {
       const res = await post('/api/obs/settings/stream', {
@@ -1095,7 +1139,7 @@ const chatFeed = document.getElementById('chatFeed');
     }
     async function applyVideoPreset(preset) {
       const res = await post('/api/obs/settings/video', { preset });
-      document.getElementById('settingsMsg').textContent = res.error || `Applied ${preset} (Rec. Bitrate: ${res.recommendedBitrateKbps} kbps)`;
+      document.getElementById('settingsMsg').textContent = res.error || `Applied ${preset} (bitrate ${res.recommendedBitrateKbps} kbps)`;
       if (!res.error) loadObsSettings();
     }
     async function saveGoal() {
@@ -1118,7 +1162,7 @@ const chatFeed = document.getElementById('chatFeed');
     function pinMsg(id) { post('/api/overlay/pin', id ? msgStore.get(id) : {}); }
     async function triggerAi() {
       const res = await post('/api/ai/trigger', { force: true });
-      document.getElementById('aiStatus').textContent = res.skipped ? res.reason : 'AI Crew posted!';
+      document.getElementById('aiStatus').textContent = res.error || (res.skipped ? res.reason : res.warning ? `${res.warning}. The built-in reactor answered.` : 'AI Crew posted');
     }
     async function togglePause() { renderAi(await post('/api/ai/config', { paused: !aiPaused })); }
     async function toggleMic() {
@@ -1132,12 +1176,7 @@ const chatFeed = document.getElementById('chatFeed');
     async function disconnectSsn() { renderSsn(await post('/api/ssn/disconnect')); }
     async function connectTwitchChat() {
       const res = await post('/api/chat/twitch/connect', { channel: document.getElementById('twitchChannelInput').value });
-      if (res.error) {
-        const el = document.getElementById('twitchBridgeStatus');
-        if (el) { el.textContent = `Twitch Chat: ${res.error}`; el.style.color = '#f87171'; }
-        return;
-      }
-      renderChatBridge(res);
+      renderChatBridge(res, 'twitch');
     }
     async function disconnectTwitchChat() { renderChatBridge(await post('/api/chat/twitch/disconnect')); }
     async function applyAiPreset(name) {
@@ -1176,7 +1215,7 @@ const chatFeed = document.getElementById('chatFeed');
         quietSec: Number(document.getElementById('aiQuietSec').value)
       });
       renderAi(res);
-      document.getElementById('aiStatus').textContent = 'AI settings saved locally.';
+      if (!res.error) showToast('AI settings saved');
     }
     function copyUrl(suffix) {
       const url = `${location.origin}${suffix}`;
@@ -1197,9 +1236,21 @@ const chatFeed = document.getElementById('chatFeed');
       document.getElementById('simText').value = '';
     };
 
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) pollPreview();
-    });
+    let wizardOffered = false;
+    function renderForms(goal, poll) {
+      if (goal) {
+        document.getElementById('goalEnabled').checked = Boolean(goal.enabled);
+        document.getElementById('goalTitle').value = goal.title;
+        document.getElementById('goalCurrent').value = goal.current;
+        document.getElementById('goalTarget').value = goal.target;
+      }
+      if (poll) {
+        document.getElementById('pollEnabled').checked = Boolean(poll.enabled);
+        document.getElementById('pollQ').value = poll.question;
+        document.getElementById('pollOpt1').value = poll.opt1;
+        document.getElementById('pollOpt2').value = poll.opt2;
+      }
+    }
 
     let ws = null;
     function connectWs() {
@@ -1208,6 +1259,8 @@ const chatFeed = document.getElementById('chatFeed');
       ws.onmessage = (ev) => {
         const { event, payload } = JSON.parse(ev.data);
         if (event === 'init') {
+          outputKbps = payload.output?.bitrateKbps || outputKbps;
+          renderPrefs(payload.preferences || {});
           renderObs(payload.obs);
           renderAi(payload.ai);
           renderMic(payload.mic);
@@ -1218,16 +1271,18 @@ const chatFeed = document.getElementById('chatFeed');
           renderDestinations(payload.destinations);
           renderMultistream(payload.multistream);
           renderStandalone(payload.standalone);
-          renderPrefs(payload.preferences || {});
           renderOverlayTheme(payload.overlayTheme);
+          renderForms(payload.goal, payload.poll);
           document.getElementById('clearPinBtn').style.display = payload.pinnedMessage ? 'inline-block' : 'none';
           chatFeed.innerHTML = '';
           miniList.innerHTML = '<div class="mini-item">Waiting for follows, subs, likes, or featured alerts...</div>';
           alertCount = 0;
           document.getElementById('miniCount').textContent = '0 alerts';
-          payload.messages.forEach(appendMessage);
+          payload.messages.forEach((m) => appendMessage(m, false));
           (payload.alerts || []).forEach(appendAlert);
-        } else if (event === 'obs_state') renderObs(payload);
+          if (payload.preferences?.wizardCompleted === false && !wizardOffered) { wizardOffered = true; openWizard(); }
+        } else if (event === 'notice') showToast(payload.text, payload.level);
+        else if (event === 'obs_state') renderObs(payload);
         else if (event === 'obs_stats') renderObsStats(payload);
         else if (event === 'ai_config') renderAi(payload);
         else if (event === 'overlay_theme') renderOverlayTheme(payload);
