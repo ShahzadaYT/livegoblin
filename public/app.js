@@ -2,8 +2,8 @@ const chatFeed = document.getElementById('chatFeed');
     const miniList = document.getElementById('miniList');
     let aiPaused = false, aiAutoBanter = false, micRunning = false, obsConnected = false, obsStreaming = false, obsHasOverlaySource = false, previewOn = true;
     let canvasW = 1920, canvasH = 1080, outputKbps = 6000, destinations = [], goingLive = false, lastObsError = null;
-    let engineStarting = false, obsStartedAt = 0, standalone = { active: false }, multiError = null;
-    let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, engineMode = 'obs', verticalScene = 'Vertical Live (9:16)', mobileLayout = 'compact';
+    let cancelling = false, engineStarting = false, obsStartedAt = 0, standalone = { active: false }, multiError = null;
+    let confirmGoLive = true, dualOutput = false, gameMode = false, studioMode = false, engineMode = 'obs', phoneParts = [], obsScenes = [];
     let lastWizardData = null;
     const msgStore = new Map();
 
@@ -31,12 +31,14 @@ const chatFeed = document.getElementById('chatFeed');
       focusBefore = document.activeElement;
       const m = document.getElementById(id);
       m.classList.add('open');
+      document.querySelector('.app').inert = true; // Tab stays inside the dialog
       m.querySelector('.modal-head button')?.focus();
     }
     function closeModal(id) {
       const m = document.getElementById(id);
       if (!m.classList.contains('open')) return;
       m.classList.remove('open');
+      document.querySelector('.app').inert = Boolean(document.querySelector('.modal-bg.open'));
       focusBefore?.focus?.();
     }
 
@@ -51,9 +53,9 @@ const chatFeed = document.getElementById('chatFeed');
 
     document.addEventListener('keydown', (e) => {
       if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('div.item-row[tabindex]')) { e.preventDefault(); e.target.click(); }
-      else if (e.key === 'Enter' && e.target.id === 'newSceneNameInput') confirmAddScene();
+      else if (e.key === 'Enter' && e.target.id === 'newSceneNameInput') { e.preventDefault(); confirmScene(); }
       else if (e.key === 'Escape') {
-        closeSettings(); closeWizard(); closeSourcePicker(); closeScenePrompt();
+        closeSettings(); closeWizard(); closeSourcePicker(); closeScenePrompt(); closeModal('sourceEditModal');
       } else if (e.ctrlKey && ['1', '2', '3', '4'].includes(e.key)) {
         const tabs = ['studio', 'widgets', 'multi', 'ai'];
         const btns = document.querySelectorAll('.tab-btn');
@@ -95,11 +97,6 @@ const chatFeed = document.getElementById('chatFeed');
       if (f1 && ov16 && f1.clientWidth > 0) {
         ov16.style.transform = `scale(${f1.clientWidth / 1920})`;
       }
-      const f2 = document.getElementById('previewFrame2');
-      const ov9 = document.getElementById('stageOv9');
-      if (f2 && ov9 && f2.clientWidth > 0) {
-        ov9.style.transform = `scale(${f2.clientWidth / 1080})`;
-      }
     }
     window.addEventListener('resize', scaleStageOverlays);
     setTimeout(scaleStageOverlays, 50);
@@ -108,7 +105,6 @@ const chatFeed = document.getElementById('chatFeed');
       const obsNative = obsConnected && obsHasOverlaySource && previewOn;
       const showLocal = stageOverlayOn && !obsNative;
       document.getElementById('stageOv16').style.display = showLocal ? 'block' : 'none';
-      document.getElementById('stageOv9').style.display = showLocal ? 'block' : 'none';
       document.getElementById('overlayToggleBtn').textContent = obsNative ? 'Overlay: on stream' : !stageOverlayOn ? 'Overlay: OFF' : obsConnected ? 'Overlay: only here' : 'Overlay: ON';
       document.getElementById('overlayToggleBtn').title = !obsNative && obsConnected ? 'Viewers do not see the overlay in this scene. Add it with Sources > Overlay.' : '';
       const hasImg1 = document.getElementById('previewImg1').style.display === 'block';
@@ -129,7 +125,7 @@ const chatFeed = document.getElementById('chatFeed');
       syncStageOverlayVisibility();
     }
     function popOutOverlay() {
-      window.open(`/overlay?layout=${dualOutput ? '9x16' : '16x9'}`, 'LiveGoblinHUD', 'width=480,height=640');
+      window.open('/overlay?layout=16x9', 'LiveGoblinHUD', 'width=480,height=640');
     }
     function toggleSimForm() {
       const f = document.getElementById('simForm');
@@ -143,6 +139,7 @@ const chatFeed = document.getElementById('chatFeed');
       document.getElementById('engObsBtn').classList.toggle('active', engineMode === 'obs');
       const engSel = document.getElementById('multiEngineMode');
       if (engSel) engSel.value = engineMode;
+      document.getElementById('directRow').style.display = engineMode === 'standalone' ? '' : 'none';
       document.getElementById('previewFrame2').style.display = dualOutput ? 'grid' : 'none';
       document.getElementById('dualControls').style.display = dualOutput ? 'flex' : 'none';
       setTimeout(scaleStageOverlays, 30);
@@ -171,7 +168,10 @@ const chatFeed = document.getElementById('chatFeed');
       openModal('wizardModal');
       runWizardScan();
     }
-    function closeWizard() { closeModal('wizardModal'); }
+    function closeWizard() {
+      if (document.getElementById('wizardModal').classList.contains('open')) post('/api/hub/preferences', { wizardCompleted: true }); // offered once; it stays in Settings
+      closeModal('wizardModal');
+    }
     async function runWizardScan() {
       document.getElementById('wizLoading').style.display = 'block';
       document.getElementById('wizResults').style.display = 'none';
@@ -181,7 +181,7 @@ const chatFeed = document.getElementById('chatFeed');
       const hw = data.hardware, rec = data.recommendation;
       document.getElementById('wizHw').textContent = `${hw.cpuModel} (${hw.cpuCores} threads) · ${hw.ramGb} GB RAM · ${hw.display} · NVIDIA encoder: ${hw.nvenc ? 'Yes' : 'No'} · OBS engine: ${hw.obsAvailable ? 'Ready' : 'Not installed'}`;
       document.getElementById('wizNet').textContent = data.network.tested ? `${data.network.uploadMbps} Mbps measured` : 'Offline / blocked (using safe 12 Mbps baseline)';
-      document.getElementById('wizRec').textContent = `${rec.resolution} @ ${rec.fps} FPS · ${rec.bitrateKbps} kbps (${rec.encoder}) · Up to ${rec.maxPlatforms} platforms · Engine: ${rec.engineMode === 'obs' ? 'OBS Pro' : 'Standalone GPU'}`;
+      document.getElementById('wizRec').textContent = `${rec.resolution} @ ${rec.fps} FPS · ${rec.bitrateKbps} kbps (${rec.encoder}) · Up to ${rec.maxPlatforms} platforms · Engine: ${rec.engineMode === 'obs' ? 'Studio' : 'Direct GPU'}`;
       document.getElementById('wizLoading').style.display = 'none';
       document.getElementById('wizResults').style.display = 'flex';
     }
@@ -196,6 +196,7 @@ const chatFeed = document.getElementById('chatFeed');
       if (document.getElementById('stFps')) document.getElementById('stFps').value = String(rec.fps);
       closeWizard();
       showToast(`Applied ${rec.resolution} at ${rec.fps} FPS, ${rec.bitrateKbps} kbps`);
+      if (obsConnected && obsScenes.length < 2 && !currentSources.length) createStarterScenes();
     }
 
     async function toggleGameMode() {
@@ -213,25 +214,25 @@ const chatFeed = document.getElementById('chatFeed');
       renderObs(await post('/api/obs/studio-mode', { enabled: !studioMode }));
     }
 
-    async function setupDualScene() {
-      if (!obsConnected) return showToast('Connect OBS first.', 'warn');
-      const res = await post('/api/obs/dual/setup');
-      if (res.preferences) renderPrefs(res.preferences);
-      if (res.obs) renderObs(res.obs);
-      if (!res.error) showToast('Vertical scene created');
+    async function savePhoneLayout() {
+      renderPrefs(await post('/api/hub/preferences', { phoneLayout: document.getElementById('phoneLayoutSelect').value }));
     }
-
-    async function saveDualPrefs() {
-      const res = await post('/api/hub/preferences', {
-        verticalScene: document.getElementById('verticalSceneSelect').value,
-        mobileLayout: document.getElementById('mobileLayoutSelect').value
-      });
-      renderPrefs(res);
+    // Draws the same cut-outs the server gives to FFmpeg, so this is the picture phone viewers get.
+    function drawPhone() {
+      const img = document.getElementById('previewImg1'), c = document.getElementById('phonePreview'), ctx = c.getContext('2d');
+      if (!dualOutput) return;
+      ctx.clearRect(0, 0, c.width, c.height);
+      if (img.style.display !== 'block' || !img.naturalWidth) return;
+      for (const p of phoneParts) {
+        ctx.filter = p.blur ? 'blur(14px)' : 'none';
+        ctx.drawImage(img, p.sx * img.naturalWidth, p.sy * img.naturalHeight, p.sw * img.naturalWidth, p.sh * img.naturalHeight, p.dx * c.width, p.dy * c.height, p.dw * c.width, p.dh * c.height);
+      }
     }
+    document.getElementById('previewImg1').addEventListener('load', drawPhone);
 
     function hidePreview() {
       document.getElementById('previewImg1').style.display = 'none';
-      document.getElementById('previewImg2').style.display = 'none';
+      drawPhone();
     }
     async function loadPreview(img, url) {
       const { imageData } = await (await fetch(url, { signal: AbortSignal.timeout(3000) })).json();
@@ -247,12 +248,6 @@ const chatFeed = document.getElementById('chatFeed');
       previewBusy = true;
       try {
         await loadPreview(document.getElementById('previewImg1'), '/api/obs/preview');
-        if (dualOutput) {
-          const img2 = document.getElementById('previewImg2');
-          const ok = await loadPreview(img2, `/api/obs/preview?scene=${encodeURIComponent(verticalScene || '')}`);
-          if (!ok) img2.style.display = 'none';
-          document.getElementById('dualPlaceholder').style.display = ok ? 'none' : 'block';
-        }
       } catch {} finally { previewBusy = false; }
     }
     // Slower while live or gaming, so the preview never takes power from the stream.
@@ -305,9 +300,10 @@ const chatFeed = document.getElementById('chatFeed');
         </div>
         <div>${escapeHtml(m.text)}</div>
       `;
+      const atEnd = chatFeed.scrollHeight - chatFeed.scrollTop - chatFeed.clientHeight < 60; // reading older messages? then do not jump
       chatFeed.appendChild(div);
       while (chatFeed.children.length > 100) chatFeed.removeChild(chatFeed.firstChild);
-      requestAnimationFrame(() => { chatFeed.scrollTop = chatFeed.scrollHeight; });
+      if (atEnd) requestAnimationFrame(() => { chatFeed.scrollTop = chatFeed.scrollHeight; });
 
       if (m.isAI && isNew) { playChime(); speakAi(m); }
     }
@@ -331,11 +327,11 @@ const chatFeed = document.getElementById('chatFeed');
     function renderLive() {
       const live = obsStreaming || standalone.active;
       const btn = document.getElementById('btnStream');
-      btn.textContent = goingLive ? 'Connecting...' : live ? 'End Stream' : 'Go Live';
-      btn.disabled = goingLive;
+      btn.textContent = cancelling ? 'Cancelling...' : goingLive ? 'Cancel' : live ? 'End Stream' : 'Go Live';
+      btn.disabled = cancelling;
       btn.className = (live ? 'btn-red' : 'btn-teal') + ' go-live';
       document.getElementById('onAirPill').classList.toggle('live', live);
-      document.getElementById('onAirLabel').textContent = live ? 'ON AIR' : 'STANDBY';
+      document.getElementById('onAirLabel').textContent = live ? 'ON AIR' : goingLive ? 'CONNECTING' : 'STANDBY';
       const start = obsStreaming ? obsStartedAt : standalone.startedAt;
       document.getElementById('streamTimer').textContent = formatDuration(live && start ? Math.floor((Date.now() - start) / 1000) : 0);
       const pill = document.getElementById('multiStatusPill');
@@ -361,6 +357,7 @@ const chatFeed = document.getElementById('chatFeed');
       lastObsError = obs.lastError;
       obsStreaming = Boolean(obs.streaming);
       obsStartedAt = obs.streamStartedAt || 0;
+      document.getElementById('previewFrame1').style.aspectRatio = `${obs.canvasWidth || 1920} / ${obs.canvasHeight || 1080}`;
       canvasW = obs.canvasWidth || 1920;
       canvasH = obs.canvasHeight || 1080;
       obsHasOverlaySource = (obs.sources || []).some((s) => s.enabled && /overlay/i.test(s.sourceName || ''));
@@ -369,25 +366,31 @@ const chatFeed = document.getElementById('chatFeed');
       syncStageOverlayVisibility();
       document.getElementById('studioSwitch').classList.toggle('on', studioMode);
       document.getElementById('studioTransBtn').style.display = studioMode ? 'inline-block' : 'none';
-      const vsSel = document.getElementById('verticalSceneSelect');
-      vsSel.style.display = obs.scenes.length ? 'inline-block' : 'none';
-      ifChanged('vertical', [obs.scenes, verticalScene], () => fillSelect(vsSel, obs.scenes, verticalScene, (s) => `9:16: ${s}`));
+      if (obs.phone) phoneParts = obs.phone;
+      obsScenes = obs.scenes;
       applyDualUi();
-      document.getElementById('btnVcam').textContent = obs.virtualCam ? 'Stop Virtual Cam' : 'Virtual Cam (TikTok)';
+      document.getElementById('btnVcam').textContent = obs.virtualCam ? 'Stop Virtual Cam' : 'Virtual Cam';
       renderObsStats(obs);
 
       ifChanged('transitions', [obs.transitions, obs.currentTransition], () => fillSelect(document.getElementById('transitionSelect'), obs.transitions || [], obs.currentTransition));
 
       const scenesBox = document.getElementById('scenesBox');
-      ifChanged('scenes', [obs.connected, obs.engineStatus, obs.scenes, obs.currentScene, obs.lastError], () => {
+      ifChanged('scenes', [obs.connected, obs.engineStatus, obs.scenes, obs.currentScene, obs.nextScene, obs.lastError], () => {
         scenesBox.innerHTML = '';
         if (obs.scenes.length) {
           obs.scenes.forEach((s) => {
             const row = document.createElement('div');
             row.className = 'item-row' + (s === obs.currentScene ? ' active' : '');
             row.tabIndex = 0; row.setAttribute('role', 'button');
-            row.textContent = s;
+            row.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(s)}">${s === obs.nextScene && s !== obs.currentScene ? '<span class="badge b-ai">Next</span>' : ''}${escapeHtml(s)}</span>
+              <div class="row" style="gap:4px;flex-shrink:0;flex-wrap:nowrap">
+                <button class="mini-btn" title="Rename" aria-label="Rename ${escapeHtml(s)}">${ICONS.edit}</button>
+                <button class="mini-btn" title="Delete" aria-label="Delete ${escapeHtml(s)}">${ICONS.trash}</button>
+              </div>`;
             row.onclick = () => post('/api/obs/scene', { sceneName: s });
+            const [ren, del] = row.querySelectorAll('button');
+            ren.onclick = (e) => { e.stopPropagation(); promptScene(s); };
+            del.onclick = async (e) => { e.stopPropagation(); if (confirm(`Delete the scene "${s}"?`)) post('/api/obs/scene/remove', { sceneName: s }); };
             scenesBox.appendChild(row);
           });
           return;
@@ -413,6 +416,8 @@ const chatFeed = document.getElementById('chatFeed');
 
     const ICON = (body) => `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${body}</svg>`;
     const ICONS = {
+      edit: ICON('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+      trash: ICON('<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>'),
       locked: ICON('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>'),
       unlocked: ICON('<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>'),
       shown: ICON('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>'),
@@ -476,7 +481,7 @@ const chatFeed = document.getElementById('chatFeed');
             <div class="mixer-top">
               <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(a.name)} <span class="mix-db" style="color:var(--muted)"></span></span>
               <div class="row" style="gap:4px;flex-shrink:0">
-                <button class="mini-btn" title="Remove background noise (RNNoise)">RNNoise</button>
+                <button class="mini-btn" title="Remove background noise">Denoise</button>
                 <button class="mini-btn" title="Stop loud peaks (Limiter)">Limiter</button>
                 <button class="mini-btn mute-btn" title="Mute or unmute"></button>
               </div>
@@ -503,7 +508,8 @@ const chatFeed = document.getElementById('chatFeed');
         const row = box.children[i];
         const pct = Math.round(a.volumeMul * 100);
         row.dataset.kind = a.kind || '';
-        row.querySelector('.mix-db').textContent = `(${a.volumeDb} dB)`;
+        row.style.opacity = a.heard ? '' : '0.55';
+        row.querySelector('.mix-db').textContent = a.heard ? `(${a.volumeDb} dB)` : '(not in this scene)';
         row.querySelector('.mute-btn').textContent = a.muted ? 'Muted' : `${pct}%`;
         const slider = row.querySelector('input');
         if (!slider.dataset.drag && !volTimers[a.name]) slider.value = pct;
@@ -561,6 +567,10 @@ const chatFeed = document.getElementById('chatFeed');
       aiPaused = Boolean(ai.paused);
       aiAutoBanter = Boolean(ai.autoBanter);
       document.getElementById('pauseBtn').textContent = aiPaused ? 'Resume AI' : 'Pause AI';
+      updateMicHeardBar();
+      // Pausing the AI must not wipe what you are typing in the settings.
+      const { paused, lastError, ...fields } = ai;
+      ifChanged('ai', fields, () => {
       document.getElementById('aiProvider').value = ai.provider;
       document.getElementById('aiEndpoint').value = ai.endpoint || '';
       document.getElementById('aiModel').value = ai.model || '';
@@ -568,7 +578,7 @@ const chatFeed = document.getElementById('chatFeed');
       document.getElementById('aiCooldown').value = ai.cooldownSec || 20;
       document.getElementById('aiAutoBanter').checked = aiAutoBanter;
       document.getElementById('aiQuietSec').value = ai.quietSec || 35;
-      updateMicHeardBar();
+      });
     }
 
     let lastMicState = { running: false, status: 'stopped', lastTranscript: '' };
@@ -626,6 +636,7 @@ const chatFeed = document.getElementById('chatFeed');
     function fillDestServer() {
       const p = document.getElementById('destPlatform').value;
       document.getElementById('destServer').value = RTMP_SERVERS[p] || '';
+      document.getElementById('destFormat').value = p === 'tiktok' ? 'phone' : 'wide';
       document.getElementById('destServer').placeholder = p === 'tiktok' ? 'Copy the server address from TikTok LIVE Center' : 'rtmp://...';
       const name = document.getElementById('destName');
       if (!name.value || Object.hasOwn(RTMP_SERVERS, name.value.toLowerCase())) name.value = p.toUpperCase();
@@ -643,21 +654,38 @@ const chatFeed = document.getElementById('chatFeed');
         row.innerHTML = `
           <span><span class="badge b-${escapeHtml(d.platform)}">${escapeHtml(d.platform)}</span><strong>${escapeHtml(d.name)}</strong> <span style="color:var(--muted);font-size:11px">${d.keyUnreadable ? 'Key cannot be read on this PC. Delete and add it again.' : escapeHtml(d.keyMasked)}</span></span>
           <div class="row" style="gap:4px">
-            <button class="mini-btn">${d.enabled ? 'ON' : 'OFF'}</button>
-            <button class="mini-btn" style="color:var(--red)">Del</button>
+            <span class="dest-status" data-id="${escapeHtml(d.id)}"></span>
+            <button class="mini-btn" title="Change the picture format">${d.vertical ? 'Phone 9:16' : 'Wide 16:9'}</button>
+            <button class="mini-btn" aria-pressed="${d.enabled}" title="${d.enabled ? 'Included when you go live. Click to leave it out.' : 'Left out. Click to include it.'}">${d.enabled ? 'ON' : 'OFF'}</button>
+            <button class="mini-btn" style="color:#f87171" aria-label="Delete ${escapeHtml(d.name)}">Delete</button>
           </div>
         `;
         const btns = row.querySelectorAll('button');
-        btns[0].onclick = async () => renderDestinations((await post('/api/multistream/destinations/toggle', { id: d.id })).destinations);
-        btns[1].onclick = async () => renderDestinations((await post('/api/multistream/destinations/delete', { id: d.id })).destinations);
+        const later = (r) => { renderDestinations(r.destinations); if (liveIds.length) showToast('This changes your next stream, not the one that is live now.', 'warn'); };
+        btns[0].onclick = async () => later(await post('/api/multistream/destinations/toggle', { id: d.id, vertical: !d.vertical }));
+        btns[1].onclick = async () => later(await post('/api/multistream/destinations/toggle', { id: d.id }));
+        btns[2].onclick = async () => confirm(`Delete ${d.name} and its stream key?`) && later(await post('/api/multistream/destinations/delete', { id: d.id }));
         box.appendChild(row);
       });
-      document.getElementById('bwEstimate').textContent = `${enabledCount} enabled (needs about ${((enabledCount * (outputKbps + 160)) / 1000).toFixed(1)} Mbps upload)`;
+      const kbps = destinations.filter((d) => d.enabled).reduce((sum, d) => sum + (d.vertical ? 4000 : outputKbps) + 160, 0);
+      document.getElementById('bwEstimate').textContent = `${enabledCount} enabled (needs about ${(kbps / 1000).toFixed(1)} Mbps upload)`;
+      renderDestStatus();
+    }
+    let liveIds = [], trouble = {};
+    function renderDestStatus() {
+      document.querySelectorAll('.dest-status').forEach((el) => {
+        const on = liveIds.includes(el.dataset.id), bad = on && el.dataset.id in trouble;
+        el.textContent = bad ? 'Reconnecting' : on ? 'Live' : '';
+        el.className = `dest-status ${bad ? 't-warn' : 't-ok'}`;
+      });
     }
     function setOutputKbps(kbps) { if (kbps) { outputKbps = kbps; renderDestinations(destinations); } }
     function renderMultistream(ms) {
       if (!ms || ms.error) return;
       multiError = ms.lastError;
+      liveIds = ms.live || [];
+      trouble = ms.trouble || {};
+      renderDestStatus();
       renderLive();
     }
     function renderStandalone(st) {
@@ -669,6 +697,7 @@ const chatFeed = document.getElementById('chatFeed');
       const res = await post('/api/multistream/destinations', {
         platform: document.getElementById('destPlatform').value,
         name: document.getElementById('destName').value || document.getElementById('destPlatform').value.toUpperCase(),
+        vertical: document.getElementById('destFormat').value === 'phone',
         server: document.getElementById('destServer').value,
         key: document.getElementById('destKey').value
       });
@@ -681,17 +710,15 @@ const chatFeed = document.getElementById('chatFeed');
       document.getElementById('runtimeStatusBox').textContent = `${rt.status}: ${rt.message}`;
     }
     async function stopLive() {
-      if (standalone.active) renderStandalone(await post('/api/standalone/stop'));
-      if (obsStreaming) renderMultistream(await post('/api/multistream/stop'));
+      if (cancelling) return;
+      if (!goingLive && !obsStreaming && !standalone.active) return showToast('You are not live.', 'warn');
+      if (!goingLive && confirmGoLive && !confirm('End the stream for all platforms?')) return;
+      if (goingLive) { cancelling = true; renderLive(); showToast('Cancelling. This can take up to 30 seconds when the platform does not answer.', 'warn'); }
+      if (standalone.active || (goingLive && engineMode === 'standalone')) renderStandalone(await post('/api/standalone/stop'));
+      else renderMultistream(await post('/api/multistream/stop'));
+      cancelling = false;
+      renderLive();
     }
-    async function loadObsPlugins() {
-      try {
-        const p = await (await fetch('/api/obs/plugins')).json();
-        document.getElementById('obsPluginsInfo').textContent =
-          `OBS Plugins: obs-multi-rtmp (${p.obsMultiRtmp ? 'Installed' : 'Not installed'}) · Aitum Multistream (${p.aitumMultistream ? 'Installed' : 'Not installed'}) · Aitum Vertical (${p.aitumVertical ? 'Installed' : 'Not installed'})`;
-      } catch {}
-    }
-    loadObsPlugins();
 
     function renderSsn(ssn) {
       if (!ssn) return;
@@ -801,7 +828,8 @@ const chatFeed = document.getElementById('chatFeed');
       if (r.error) showToast(r.error, 'err');
     }
     async function removeSelectedSource() {
-      if (!selectedSource) return;
+      const name = currentSources.find((x) => x.sceneItemId === selectedSource?.sceneItemId)?.sourceName;
+      if (!selectedSource || !confirm(`Remove "${name}" from this scene?`)) return;
       const r = await post('/api/obs/source-remove', { sceneName: selectedSource.sceneName, sceneItemId: selectedSource.sceneItemId });
       clearSelectedSource();
       if (r.error) showToast(r.error, 'err');
@@ -907,11 +935,9 @@ const chatFeed = document.getElementById('chatFeed');
       dualOutput = Boolean(p.dualOutput);
       gameMode = Boolean(p.gameMode);
       if (p.engineMode) engineMode = p.engineMode;
-      if (p.verticalScene) verticalScene = p.verticalScene;
-      if (p.mobileLayout) mobileLayout = p.mobileLayout;
       document.getElementById('prefConfirmLive').checked = confirmGoLive;
       document.getElementById('prefAutoRecord').checked = Boolean(p.autoRecordOnLive);
-      document.getElementById('mobileLayoutSelect').value = mobileLayout;
+      if (p.phoneLayout) document.getElementById('phoneLayoutSelect').value = p.phoneLayout;
       applyDualUi();
     }
 
@@ -941,7 +967,12 @@ const chatFeed = document.getElementById('chatFeed');
       return res || {};
     }
     function get(url) { return request(url); }
-    function post(url, body) { return request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }); }
+    const sending = new Map(); // a double click is one request, not two
+    function post(url, body) {
+      const data = JSON.stringify(body || {}), id = url + data;
+      if (!sending.has(id)) sending.set(id, request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: data }).finally(() => sending.delete(id)));
+      return sending.get(id);
+    }
 
     async function launchObs() { renderObs((await post('/api/obs/launch')).obs); }
     async function connectObs() {
@@ -951,11 +982,7 @@ const chatFeed = document.getElementById('chatFeed');
     }
     function obsAction(action) { return post('/api/obs/action', { action }); }
     async function handleGoLive() {
-      if (goingLive) return;
-      if (obsStreaming || standalone.active) {
-        if (!confirmGoLive || confirm('End the stream for all platforms?')) await stopLive();
-        return;
-      }
+      if (goingLive || obsStreaming || standalone.active) return stopLive();
       const targets = destinations.filter((d) => d.enabled && d.hasKey);
       const direct = engineMode === 'standalone';
       if (!direct && !obsConnected) return showToast('The built-in engine is not running yet. Press Start Built-In Engine under Scenes.', 'warn');
@@ -975,56 +1002,112 @@ const chatFeed = document.getElementById('chatFeed');
       if (direct) renderStandalone(res);
       renderLive();
     }
-    function promptAddScene() {
+    let sceneToRename = null;
+    function promptScene(rename = null) {
+      sceneToRename = rename;
+      document.getElementById('sceneModalTitle').textContent = rename ? 'Rename Scene' : 'Create New Scene';
+      document.getElementById('sceneModalOk').textContent = rename ? 'Rename' : 'Create Scene';
       openModal('scenePromptModal');
-      document.getElementById('newSceneNameInput').focus();
+      const input = document.getElementById('newSceneNameInput');
+      input.value = rename || '';
+      input.focus();
+      input.select();
     }
     function closeScenePrompt() { closeModal('scenePromptModal'); }
-    async function confirmAddScene() {
+    async function confirmScene() {
       const name = document.getElementById('newSceneNameInput').value.trim();
       if (!name) return showToast('Enter a scene name.', 'warn');
+      const old = sceneToRename;
+      const res = await (old ? post('/api/obs/scene/rename', { sceneName: old, newName: name }) : post('/api/obs/scene/create', { sceneName: name }));
+      if (res.error) return;
       closeScenePrompt();
-      const res = await post('/api/obs/scene/create', { sceneName: name });
-      if (res.error) showToast(res.error, 'err');
-      else showToast(`Scene "${name}" created`);
+      showToast(old ? `Renamed to "${name}"` : `Scene "${name}" created`);
     }
     function openSourcePicker() {
+      if (!obsConnected) return showToast('The built-in engine is not running yet. Press Start Built-In Engine under Scenes.', 'warn');
       openModal('sourcePickerModal');
-      const sel = document.getElementById('addSourceKind');
-      document.getElementById('addPresetBtn').textContent = `Add preset: ${sel.options[sel.selectedIndex].text}`;
       renderSourcePickerList();
+      loadDetectedDevices().then(renderSourcePickerList);
     }
     function closeSourcePicker() { closeModal('sourcePickerModal'); }
     async function refreshSourcePicker() { await loadDetectedDevices(true); renderSourcePickerList(); }
+    async function addSource(body) {
+      const r = await post('/api/obs/source/add', body);
+      if (r.error) return;
+      closeSourcePicker();
+      showToast(`Added "${r.added}"`);
+      if (['text', 'web'].includes(body.kind)) openSourceEdit(r.added);
+    }
+    async function addMediaFile(input) {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      showToast(`Copying ${file.name}...`);
+      const r = await request(`/api/obs/source/file?name=${encodeURIComponent(file.name)}`, { method: 'POST', body: file });
+      if (!r.error) { closeSourcePicker(); showToast(`Added "${r.added}"`); }
+    }
     function renderSourcePickerList() {
       const list = document.getElementById('sourcePickerList');
-      if (!list) return;
+      const at = list.scrollTop;
       list.innerHTML = '';
-      const addItem = (tag, label, kind, name, deviceHint) => {
+      const group = (title) => { const h = document.createElement('div'); h.className = 'pick-head'; h.textContent = title; list.appendChild(h); };
+      const item = (tag, label, onclick) => {
         const btn = document.createElement('button');
-        btn.className = 'item-row';
-        btn.style.width = '100%';
-        btn.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="badge b-tiktok">${tag}</span>${escapeHtml(label)}</span><span style="color:var(--teal);font-size:11px">+ Add</span>`;
-        btn.onclick = async () => {
-          const r = await post('/api/obs/source/add', { kind, sourceName: name, deviceHint });
-          if (!r.error) { showToast(`Added "${name}"`); closeSourcePicker(); }
-        };
+        btn.className = 'item-row pick';
+        btn.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span class="badge b-tiktok">${tag}</span>${escapeHtml(label)}</span><span style="color:var(--teal);font-size:11px;flex-shrink:0">+ Add</span>`;
+        btn.onclick = onclick;
         list.appendChild(btn);
       };
-      (detectedDevices.videoDevices || []).forEach((v) => addItem('WEBCAM', v, 'webcam', `Cam: ${v}`, v));
-      (detectedDevices.monitors || []).forEach((m, i) => addItem('SCREEN', `Monitor ${i + 1} (${m.width}x${m.height})`, 'display', `Display ${i + 1}`, m.name));
-      (detectedDevices.windows || []).forEach((w) => addItem('WINDOW', `${w.process} — ${w.title}`, 'window', `${w.process}`, { title: w.title, process: w.process }));
-      (detectedDevices.audioDevices || []).forEach((a) => addItem('MIC', a, 'mic', `Mic: ${a}`, a));
-      if (!list.children.length) list.innerHTML = '<span style="color:var(--muted)">No devices scanned yet—click Refresh Devices.</span>';
+      const d = detectedDevices;
+      group('Picture');
+      (d.monitors || []).forEach((m, i) => item('Screen', `Monitor ${i + 1} (${m.width}x${m.height})${m.primary ? ', main' : ''}`, () => addSource({ kind: 'display', sourceName: `Monitor ${i + 1}`, deviceHint: m.name })));
+      item('Game', 'Any game that runs full screen', () => addSource({ kind: 'game', sourceName: 'Game' }));
+      (d.videoDevices || []).forEach((v) => item('Camera', v, () => addSource({ kind: 'webcam', sourceName: v, deviceHint: v })));
+      if (!(d.videoDevices || []).length) item('Camera', 'First camera Windows finds', () => addSource({ kind: 'webcam', sourceName: 'Camera' }));
+      group('Sound');
+      item('Sound', 'Everything you hear on this PC', () => addSource({ kind: 'desktop', sourceName: 'PC Sound' }));
+      item('Mic', 'Your default microphone', () => addSource({ kind: 'mic', sourceName: 'Microphone' }));
+      (d.audioDevices || []).forEach((a) => item('Mic', a, () => addSource({ kind: 'mic', sourceName: a, deviceHint: a })));
+      group('Extras');
+      item('Overlay', 'Chat, alerts, goal and poll from LiveGoblin', () => addSource({ kind: 'browser', sourceName: 'LiveGoblin Overlay' }));
+      item('Text', 'Your own words', () => addSource({ kind: 'text', sourceName: 'Text' }));
+      item('File', 'Picture, video or music file...', () => document.getElementById('mediaFile').click());
+      item('Web', 'A web page or alert box address', () => addSource({ kind: 'web', sourceName: 'Web page' }));
+      if ((d.windows || []).length) group('One window');
+      (d.windows || []).forEach((w) => item('Window', `${w.title} (${w.process})`, () => addSource({ kind: 'window', sourceName: w.process, deviceHint: { title: w.title, process: w.process } })));
+      list.scrollTop = at;
     }
-    async function createStarterScenes() { const r = await post('/api/obs/scene/starter'); if (!r.error) showToast('Starter scenes are ready'); }
-    async function addSelectedSource() {
-      const kind = document.getElementById('addSourceKind').value;
-      if (kind === 'window') return showToast('Pick the window from the list above.', 'warn');
-      const names = { game: 'Game Capture', window: 'Window Capture', display: 'Display Capture', webcam: 'Webcam', mic: 'Mic Audio', desktop: 'Desktop Audio', browser: 'LiveGoblin Overlay', text: 'Label' };
-      const r = await post('/api/obs/source/add', { kind, sourceName: names[kind] || kind });
-      if (r.error) showToast(r.error, 'err');
-      else { showToast(`Added ${names[kind] || kind}`); closeSourcePicker(); }
+    let editing = null;
+    async function openSourceEdit(name = currentSources.find((x) => x.sceneItemId === selectedSource?.sceneItemId)?.sourceName) {
+      if (!name) return;
+      const f = await get(`/api/obs/source/fields?name=${encodeURIComponent(name)}`);
+      if (f.error) return;
+      editing = name;
+      document.querySelectorAll('#sourceEditModal [data-field]').forEach((l) => { l.style.display = l.dataset.field in f ? '' : 'none'; });
+      document.getElementById('srcName').value = name;
+      document.getElementById('srcText').value = f.text ?? '';
+      document.getElementById('srcUrl').value = f.url === 'about:blank' ? '' : f.url ?? '';
+      document.getElementById('srcColor').value = f.color ?? '#ffffff';
+      document.getElementById('srcLoop').checked = Boolean(f.looping);
+      openModal('sourceEditModal');
+      const first = document.getElementById('text' in f ? 'srcText' : 'url' in f ? 'srcUrl' : 'srcName');
+      first.focus();
+      first.select();
+    }
+    async function saveSourceEdit() {
+      const v = (id) => document.getElementById(id).value, url = v('srcUrl').trim();
+      const r = await post('/api/obs/source/edit', { sourceName: editing, newName: v('srcName'), text: v('srcText'), color: v('srcColor'), looping: document.getElementById('srcLoop').checked, ...(url ? { url } : {}) });
+      if (!r.error) closeModal('sourceEditModal');
+    }
+    async function createStarterScenes() {
+      const r = await post('/api/obs/scene/starter');
+      if (r.error) return;
+      showToast('Your scenes are ready. Live Scene shows your main screen, with PC sound and microphone.');
+      if (r.skipped?.length) showToast(`Not found on this PC: ${r.skipped.join(', ')}. Add it later with + Add.`, 'warn');
+    }
+    async function saveRecFolder() {
+      const r = await post('/api/obs/recordings', { folder: document.getElementById('recFolder').value });
+      if (!r.error) showToast(`Recordings go to ${r.folder}`);
     }
     async function loadHealthAndDisplay() {
       try {
@@ -1055,7 +1138,6 @@ const chatFeed = document.getElementById('chatFeed');
       } catch {}
     }
 
-    function setRtmpPreset(url) { document.getElementById('rtmpServer').value = url; }
     function setObsTransition() {
       const t = document.getElementById('transitionSelect').value;
       if (t) post('/api/obs/transition', { transitionName: t, durationMs: 300 });
@@ -1080,6 +1162,7 @@ const chatFeed = document.getElementById('chatFeed');
       document.getElementById('ovOpacityVal').textContent = t.opacity ?? 86;
       document.getElementById('ovShowChat').checked = t.showChat !== false;
       document.getElementById('ovShowLive').checked = Boolean(t.showLiveBadge);
+      document.getElementById('ovSound').checked = t.alertSound !== false;
       document.getElementById('ovChatPos').value = t.chatPos || 'bottom-left';
       document.getElementById('ovScale').value = t.scale ?? 100;
       document.getElementById('ovScaleVal').textContent = t.scale ?? 100;
@@ -1092,13 +1175,14 @@ const chatFeed = document.getElementById('chatFeed');
         opacity: Number(document.getElementById('ovOpacity').value),
         showChat: document.getElementById('ovShowChat').checked,
         showLiveBadge: document.getElementById('ovShowLive').checked,
+        alertSound: document.getElementById('ovSound').checked,
         chatPos: document.getElementById('ovChatPos').value,
         scale: Number(document.getElementById('ovScale').value)
       }));
     }
     async function testAllWidgets() {
       await post('/api/overlay/test-widgets');
-      showToast('Test widgets sent to the overlay');
+      showToast('Examples are on the overlay for 8 seconds');
     }
     async function applyCustomScaling() {
       const [bw, bh] = document.getElementById('vidBase').value.split('x').map(Number);
@@ -1119,7 +1203,7 @@ const chatFeed = document.getElementById('chatFeed');
           sel.value = v;
         }
         setOutputKbps(s.output?.bitrateKbps);
-        document.getElementById('rtmpServer').value = s.stream.server || '';
+        document.getElementById('recFolder').value = (await get('/api/obs/recordings')).folder || '';
       }
     }
     async function savePrefs() {
@@ -1129,13 +1213,6 @@ const chatFeed = document.getElementById('chatFeed');
       });
       renderPrefs(res);
       document.getElementById('settingsMsg').textContent = res.error || 'Preferences saved.';
-    }
-    async function saveStreamSettings() {
-      const res = await post('/api/obs/settings/stream', {
-        server: document.getElementById('rtmpServer').value,
-        key: document.getElementById('rtmpKey').value
-      });
-      document.getElementById('settingsMsg').textContent = res.error || 'Stream server & key saved into OBS!';
     }
     async function applyVideoPreset(preset) {
       const res = await post('/api/obs/settings/video', { preset });
@@ -1255,7 +1332,18 @@ const chatFeed = document.getElementById('chatFeed');
     let ws = null;
     function connectWs() {
       ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-      ws.onclose = () => { setTimeout(connectWs, 1500); };
+      ws.onclose = () => {
+        setTimeout(connectWs, 1500);
+        obsConnected = obsStreaming = false;
+        standalone = { ...standalone, active: false };
+        liveIds = [];
+        renderDestStatus();
+        renderLive();
+        document.getElementById('onAirLabel').textContent = 'NO CONNECTION';
+        document.getElementById('obsStatusText').textContent = 'LiveGoblin stopped answering. Trying again...';
+        document.getElementById('obsDot').className = 'dot bad';
+        for (const k in drawn) delete drawn[k]; // draw everything again when it is back
+      };
       ws.onmessage = (ev) => {
         const { event, payload } = JSON.parse(ev.data);
         if (event === 'init') {
@@ -1284,6 +1372,7 @@ const chatFeed = document.getElementById('chatFeed');
         } else if (event === 'notice') showToast(payload.text, payload.level);
         else if (event === 'obs_state') renderObs(payload);
         else if (event === 'obs_stats') renderObsStats(payload);
+        else if (event === 'goal_state') { if (!document.activeElement?.id.startsWith('goal')) renderForms(payload); }
         else if (event === 'ai_config') renderAi(payload);
         else if (event === 'overlay_theme') renderOverlayTheme(payload);
         else if (event === 'destinations') renderDestinations(payload);

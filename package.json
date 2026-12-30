@@ -1,6 +1,6 @@
 {
   "name": "livegoblin",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": "ShahzadaYT",
   "license": "MIT",
   "description": "LiveGoblin: Compact $0/month OBS Control Hub, Zero-Reencode Multistreamer, Unified Chat & AI Crew Overlay",
@@ -31,6 +31,7 @@
       "server.mjs",
       "chat-bridges.mjs",
       "obs-config.mjs",
+      "phone.mjs",
       "setup-runtime.mjs",
       "mic_listener.py",
       "package.json",

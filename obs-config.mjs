@@ -76,7 +76,7 @@ export function prepareSystemObs(cfgDir) {
   return connection(ws);
 }
 
-export function preparePortableObs(cfgDir, { port, output, encoder }) {
+export function preparePortableObs(cfgDir, { port, output, encoder, platformKeys = [] }) {
   try { for (const f of fs.readdirSync(path.join(cfgDir, '.sentinel'))) fs.unlinkSync(path.join(cfgDir, '.sentinel', f)); } catch {}
   const user = path.join(cfgDir, 'user.ini');
   // FirstRun=true means "already ran". Without it a hidden setup wizard opens and blocks streaming, recording and replays.
@@ -87,6 +87,10 @@ export function preparePortableObs(cfgDir, { port, output, encoder }) {
 
   const profile = path.join(cfgDir, 'basic', 'profiles', iniGet(user, 'Basic', 'ProfileDir') || 'Untitled', 'basic.ini');
   const fresh = !fs.existsSync(profile);
+  // After a crash while live, OBS still has the platform's key in a readable file. LiveGoblin keeps its own encrypted copy.
+  const service = path.join(path.dirname(profile), 'service.json');
+  try { if (platformKeys.includes(JSON.parse(fs.readFileSync(service, 'utf8')).settings?.key)) fs.rmSync(service); } catch {}
+  try { if (platformKeys.includes(JSON.parse(fs.readFileSync(`${service}.bak`, 'utf8')).settings?.key)) fs.rmSync(`${service}.bak`); } catch {}
   if (fresh) iniSet(profile, 'General', { Name: iniGet(user, 'Basic', 'Profile') || 'Untitled' });
   const video = output || (fresh ? { baseWidth: 1920, baseHeight: 1080, outputWidth: 1920, outputHeight: 1080, fps: 60, bitrateKbps: 6000 } : null);
   if (video) {

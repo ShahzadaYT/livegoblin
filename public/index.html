@@ -21,9 +21,9 @@
       <div class="row">
         <span id="onAirPill" class="on-air-pill"><span class="dot"></span><span id="onAirLabel">STANDBY</span><span id="streamTimer" class="mono">00:00:00</span></span>
         <span id="viewerPill" class="viewer-pill mono" title="Live Viewers across connected platforms">0 Viewers</span>
-        <button id="dualSwitch" class="switch-pill" title="Design a phone layout next to the main one. Only the main scene is streamed." onclick="toggleDualOutput()">
+        <button id="dualSwitch" class="switch-pill" title="Show how the stream looks on phones. Pick Phone 9:16 for a platform in the Multistream tab to send this picture." onclick="toggleDualOutput()">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="13" height="10" rx="2"/><rect x="17" y="7" width="5" height="12" rx="1"/></svg>
-          <span>9:16 Preview</span>
+          <span>Phone 9:16</span>
           <span class="switch-track"><span class="switch-knob"></span></span>
         </button>
         <button onclick="openSettings()" style="display:inline-flex;align-items:center;gap:6px">
@@ -44,17 +44,17 @@
               <div class="row">
                 <button onclick="togglePreview()" id="previewToggleBtn">Preview: ON</button>
                 <button onclick="toggleStageOverlay()" id="overlayToggleBtn">Overlay: ON</button>
-                <button class="mini-btn" onclick="popOutOverlay()" title="Open Overlay HUD in a separate window">Pop-Out HUD</button>
+                <button class="mini-btn" onclick="popOutOverlay()" title="Open the overlay in a separate window">Pop-Out Overlay</button>
                 <button id="studioTransBtn" class="mini-btn" style="display:none" onclick="post('/api/obs/studio-transition')">Transition →</button>
               </div>
               <div class="row" id="dualControls" style="display:none">
-                <select id="verticalSceneSelect" title="Mobile 9:16 Scene" style="display:none;padding:3px 6px;font-size:11px;white-space:nowrap;max-width:165px" onchange="saveDualPrefs()"></select>
-                <select id="mobileLayoutSelect" title="Mobile 9:16 Overlay Safe Zone" style="padding:3px 6px;font-size:11px" onchange="saveDualPrefs()">
-                  <option value="compact">TikTok: Safe Compact</option>
-                  <option value="split">TikTok: Split Cam/Game</option>
-                  <option value="full">TikTok: Full</option>
-                </select>
-                <button class="mini-btn" onclick="setupDualScene()" title="Create a vertical scene">+ 9:16</button>
+                <label class="row" style="gap:6px;font-size:11px">Phone picture
+                  <select id="phoneLayoutSelect" style="padding:3px 6px;font-size:11px" onchange="savePhoneLayout()">
+                    <option value="fit">Whole picture, blurred edges</option>
+                    <option value="fill">Middle of the picture, full height</option>
+                    <option value="split">Camera on top, game below</option>
+                  </select>
+                </label>
               </div>
               <div class="row">
                 <span id="stageEnginePill" class="mini-btn" onclick="openSettings()" style="cursor:pointer;color:var(--teal);border-color:rgba(45,212,191,0.35)">Engine: Ready</span>
@@ -72,15 +72,13 @@
                 <div id="canvasSelectBox" class="canvas-select-box"><div id="canvasResizeHandle" class="resize-handle" title="Drag to resize"></div></div>
               </div>
               <div id="previewFrame2" class="preview-frame r9x16" style="display:none">
-                <img id="previewImg2" draggable="false" style="display:none" alt="TikTok 9:16 Preview" />
-                <div class="cam-pip-guide cam-9x16">Cam</div>
-                <span id="dualPlaceholder" style="display:none;color:var(--muted);font-size:11px;padding:8px;text-align:center">TikTok 9:16</span>
-                <iframe id="stageOv9" class="stage-overlay-frame" style="width:1080px;height:1920px" src="/overlay?layout=9x16"></iframe>
+                <canvas id="phonePreview" width="360" height="640" role="img" aria-label="Phone picture preview"></canvas>
               </div>
             </div>
             <div id="sourceInspectorBar" class="inspector-bar">
               <span id="inspectorName" style="font-weight:700;color:var(--teal);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Selected Source</span>
               <div class="row" style="gap:5px">
+                <button class="mini-btn" onclick="openSourceEdit()">Edit</button>
                 <button class="mini-btn" onclick="transformSelectedSource({fitToScreen:true})">Fit</button>
                 <button class="mini-btn" onclick="transformSelectedSource({center:true})">Center</button>
                 <button class="mini-btn" onclick="reorderSelectedSource(1)">Up</button>
@@ -107,8 +105,8 @@
                 <span>Scenes</span>
                 <div class="row" style="gap:4px">
                   <select id="transitionSelect" title="Scene Transition" style="padding:2px 4px;font-size:11px" onchange="setObsTransition()"></select>
-                  <button class="mini-btn" title="1-Click Beginner Scenes" onclick="createStarterScenes()">Starter</button>
-                  <button class="mini-btn" title="Add Scene" onclick="promptAddScene()">+</button>
+                  <button class="mini-btn" title="Makes 4 ready scenes: Starting Soon, Live Scene, Be Right Back, Ending Soon" onclick="createStarterScenes()">Starter</button>
+                  <button class="mini-btn" title="Add Scene" aria-label="Add scene" onclick="promptScene()">+</button>
                 </div>
               </div>
               <div id="scenesBox" class="dock-body"><span style="color:var(--muted)">Connect OBS...</span></div>
@@ -117,20 +115,7 @@
             <div class="dock-box">
               <div class="dock-head">
                 <span>Sources</span>
-                <div class="row" style="gap:4px">
-                  <select id="addSourceKind" style="padding:2px 4px;font-size:11px">
-                    <option value="game">Game</option>
-                    <option value="window">Window</option>
-                    <option value="display">Screen</option>
-                    <option value="webcam">Webcam</option>
-                    <option value="mic">Mic Audio</option>
-                    <option value="desktop">Desktop Audio</option>
-                    <option value="browser">Overlay</option>
-                    <option value="text">Text</option>
-                  </select>
-                  <button class="mini-btn" title="Refresh detected monitors, webcams, windows & audio" onclick="loadDetectedDevices(true)">Detect</button>
-                  <button class="mini-btn" onclick="openSourcePicker()">+ Add</button>
-                </div>
+                <button class="mini-btn" onclick="openSourcePicker()">+ Add</button>
               </div>
               <div id="sourcesBox" class="dock-body"><span style="color:var(--muted)">No active scene</span></div>
             </div>
@@ -163,13 +148,13 @@
                 <button class="mini-btn" onclick="toggleSimForm()">Test Chat</button>
               </div>
               <form id="simForm" class="row" style="display:none">
-                <select id="simPlatform" style="width:82px">
+                <select id="simPlatform" aria-label="Test platform" style="width:82px">
                   <option value="tiktok">TikTok</option>
                   <option value="twitch">Twitch</option>
                   <option value="youtube">YouTube</option>
                 </select>
-                <input id="simUser" value="Alex" style="width:68px" />
-                <input id="simText" placeholder="Message (or 1 / 2)..." style="flex:1;min-width:60px" />
+                <input id="simUser" aria-label="Test viewer name" value="Alex" style="width:68px" />
+                <input id="simText" aria-label="Test message" placeholder="Message (or 1 / 2)..." style="flex:1;min-width:60px" />
                 <button type="submit">Send</button>
               </form>
               <div id="aiStatus" style="font-size:11px;color:var(--muted)"></div>
@@ -230,13 +215,14 @@
             <div class="row">
               <label class="row" style="flex-direction:row;align-items:center"><input id="ovShowChat" type="checkbox" checked onchange="saveOverlayTheme()" /> Show Chat Stack</label>
               <label class="row" style="flex-direction:row;align-items:center"><input id="ovShowLive" type="checkbox" onchange="saveOverlayTheme()" /> Show ● LIVE Badge</label>
+              <label class="row" style="flex-direction:row;align-items:center"><input id="ovSound" type="checkbox" onchange="saveOverlayTheme()" /> Alert Sound</label>
             </div>
           </div>
 
           <div class="card">
             <h3>Live Goal Bar (TikTok-Style Overlay)</h3>
             <label class="row" style="flex-direction:row;align-items:center">
-              <input id="goalEnabled" type="checkbox" /> Show Live Goal on OBS Overlay
+              <input id="goalEnabled" type="checkbox" /> Show the goal on the overlay
             </label>
             <label>Goal Title <input id="goalTitle" value="Follower Goal" /></label>
             <div class="row">
@@ -247,9 +233,9 @@
           </div>
 
           <div class="card">
-            <h3>Live Chat Poll (1 vs 2 Lurker Hook)</h3>
+            <h3>Live Chat Poll (viewers type 1 or 2)</h3>
             <label class="row" style="flex-direction:row;align-items:center">
-              <input id="pollEnabled" type="checkbox" /> Show Live Poll on OBS Overlay (auto-counts 1 &amp; 2)
+              <input id="pollEnabled" type="checkbox" /> Show the poll on the overlay (counts viewers who type 1 or 2)
             </label>
             <label>Question <input id="pollQ" value="Do we clutch this round?" /></label>
             <div class="row">
@@ -280,15 +266,15 @@
       <!-- VIEW 3: AI CREW -->
       <div id="view-ai" class="view subview">
         <div class="card">
-          <h3>AI Crew Director (0 GB VRAM Default)</h3>
+          <h3>AI Crew</h3>
           <label class="row" style="flex-direction:row;align-items:center">
             <input id="chimeToggle" type="checkbox" checked /> Play soft headphone chime when AI asks a question
           </label>
           <label class="row" style="flex-direction:row;align-items:center">
-            <input id="ttsToggle" type="checkbox" /> Speak AI Crew Aloud (Zero-VRAM Browser TTS)
+            <input id="ttsToggle" type="checkbox" /> Speak AI Crew Aloud
           </label>
           <label class="row" style="flex-direction:row;align-items:center">
-            <input id="aiAutoBanter" type="checkbox" /> Auto Silence-Gated Banter (Human-First Rule)
+            <input id="aiAutoBanter" type="checkbox" /> Talk by itself when chat is quiet
           </label>
           <label>Quiet threshold before AI chimes in (seconds) <input id="aiQuietSec" type="number" min="10" max="300" value="35" /></label>
           <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -300,7 +286,7 @@
           <label>Provider
             <select id="aiProvider">
               <option value="demo">Built-In Smart Reactor (0 MB, 0 Tokens, 0 GPU)</option>
-              <option value="ollama">Ollama CPU-Only (0 GB VRAM)</option>
+              <option value="ollama">Ollama on this PC</option>
               <option value="openai-compat">OpenAI-Compatible API (Groq / OpenRouter / Gemini)</option>
             </select>
           </label>
@@ -311,7 +297,7 @@
           <button class="btn-teal" onclick="saveAiConfig()">Save AI Settings</button>
         </div>
         <div class="card">
-          <h3>CPU-Only Mic Listener (faster-whisper, 0 GB VRAM)</h3>
+          <h3>Mic Listener (needs Python)</h3>
           <p style="color:var(--muted);margin:0">Listens to your mic on CPU so Nova &amp; Rift hear what you say while gaming.</p>
           <label>Whisper Model (CPU)
             <select id="micModel">
@@ -345,37 +331,41 @@
       <div id="view-multi" class="view subview">
         <div class="card">
           <div class="row" style="justify-content:space-between">
-            <h3>Multistream Destinations ($0, 0 GB VRAM)</h3>
+            <h3>Where to stream</h3>
             <div class="row" style="gap:8px">
-              <span style="font-size:11px;color:var(--muted)">🔒 DPAPI Encrypted</span>
+              <span style="font-size:11px;color:var(--muted)">🔒 Keys are encrypted on this PC</span>
               <span id="multiStatusPill" style="font-size:11px;color:var(--teal);font-weight:700">Idle</span>
             </div>
           </div>
           <div class="row">
-            <select id="destPlatform" onchange="fillDestServer()" style="width:120px">
+            <select id="destPlatform" aria-label="Platform" onchange="fillDestServer()" style="width:120px">
               <option value="twitch">Twitch</option>
               <option value="youtube">YouTube</option>
               <option value="kick">Kick</option>
               <option value="facebook">Facebook</option>
-              <option value="tiktok">TikTok (Key)</option>
-              <option value="custom">Custom RTMP</option>
+              <option value="tiktok">TikTok</option>
+              <option value="custom">Other (RTMP)</option>
             </select>
-            <input id="destName" placeholder="Label (e.g. Twitch)" style="width:120px" />
+            <input id="destName" placeholder="Label (e.g. Twitch)" aria-label="Label" style="width:120px" />
+            <select id="destFormat" aria-label="Picture format" title="Phone 9:16 is made from your main picture, for TikTok and YouTube Shorts">
+              <option value="wide">Wide 16:9</option>
+              <option value="phone">Phone 9:16</option>
+            </select>
             <button class="mini-btn" title="Open platform dashboard to copy your stream key" onclick="openPlatformKeyPage()">Get Key ↗</button>
           </div>
           <label>RTMP Server <input id="destServer" value="rtmp://live.twitch.tv/app" /></label>
           <div class="row">
-            <input id="destKey" type="password" placeholder="Paste Stream Key" style="flex:1" />
-            <button class="btn-teal" onclick="addDestination()">+ Add Target</button>
+            <input id="destKey" aria-label="Stream key" type="password" placeholder="Paste Stream Key" style="flex:1" />
+            <button class="btn-teal" onclick="addDestination()">+ Add Platform</button>
           </div>
           <div id="destList" style="display:flex;flex-direction:column;gap:6px"></div>
           <label style="margin-top:4px">Streaming Engine
             <select id="multiEngineMode" onchange="setEngineMode(this.value)">
-              <option value="obs">Built-In OBS Engine (Default — Scenes, Cam, Overlays &amp; 9:16)</option>
-              <option value="standalone">Ultra-Light Direct GPU (Optional — Raw Screen, No Overlays)</option>
+              <option value="obs">Studio engine: scenes, camera, overlays, phone picture</option>
+              <option value="standalone">Direct GPU: your main screen only, lightest on the PC</option>
             </select>
           </label>
-          <div class="row">
+          <div class="row" id="directRow">
             <label style="flex:1">Resolution
               <select id="stRes">
                 <option value="1920x1080">1920x1080 (1080p)</option>
@@ -386,7 +376,7 @@
             <label style="width:88px">FPS
               <select id="stFps"><option value="60">60 FPS</option><option value="30">30 FPS</option></select>
             </label>
-            <label style="flex:1">Sound (direct GPU only)
+            <label style="flex:1">Sound
               <select id="stAudio"><option value="">No sound</option></select>
             </label>
           </div>
@@ -395,31 +385,31 @@
             <div class="row">
               <button onclick="testMultistreamConnections()">Test Connections</button>
               <button class="btn-teal" onclick="handleGoLive()">Go Live to All Enabled</button>
-              <button onclick="stopLive()">Stop Multistream</button>
+              <button onclick="stopLive()">End Stream</button>
             </div>
           </div>
           <div id="multiTestBox" style="font-size:11px;color:var(--muted)"></div>
         </div>
 
         <div class="card">
-          <h3>Live Chat Connections (Built-In, Zero Extra Apps)</h3>
-          <p style="color:var(--muted);margin:0;font-size:12px">Connect Twitch chat directly—no OAuth, no extensions, no Social Stream Ninja needed.</p>
+          <h3>Live Chat</h3>
+          <p style="color:var(--muted);margin:0;font-size:12px">Shows chat from all your platforms in one place and on the overlay. Type the channel name; no login needed. Chat is read-only.</p>
           <div class="row" style="margin-top:6px">
-            <input id="twitchChannelInput" placeholder="Twitch channel name (e.g. shahzadayt)" style="flex:1" />
-            <button class="btn-teal" onclick="connectTwitchChat()">Connect Live Chat</button>
-            <button onclick="disconnectTwitchChat()">Disconnect</button>
+            <input id="twitchChannelInput" aria-label="Twitch channel" placeholder="Twitch channel name" style="flex:1" />
+            <button class="btn-teal" onclick="connectTwitchChat()">Connect Twitch</button>
+            <button aria-label="Disconnect Twitch" onclick="disconnectTwitchChat()">Disconnect</button>
           </div>
           <div id="twitchBridgeStatus" style="font-size:12px;color:var(--muted)">Twitch Chat: Disconnected</div>
           <div class="row" style="margin-top:6px">
-            <input id="kickChannelInput" placeholder="Kick channel slug (e.g. xqc)" style="flex:1" />
+            <input id="kickChannelInput" aria-label="Kick channel" placeholder="Kick channel name" style="flex:1" />
             <button class="btn-teal" onclick="connectKickChat()">Connect Kick</button>
-            <button onclick="disconnectKickChat()">Disconnect</button>
+            <button aria-label="Disconnect Kick" onclick="disconnectKickChat()">Disconnect</button>
           </div>
           <div id="kickBridgeStatus" style="font-size:12px;color:var(--muted)">Kick Chat: Disconnected</div>
           <div class="row" style="margin-top:6px">
-            <input id="ytVideoInput" placeholder="YouTube live link, video ID or @channel" style="flex:1" />
+            <input id="ytVideoInput" aria-label="YouTube stream" placeholder="YouTube live link, video ID or @channel" style="flex:1" />
             <button class="btn-teal" onclick="connectYtChat()">Connect YouTube</button>
-            <button onclick="disconnectYtChat()">Disconnect</button>
+            <button aria-label="Disconnect YouTube" onclick="disconnectYtChat()">Disconnect</button>
           </div>
           <div id="ytBridgeStatus" style="font-size:12px;color:var(--muted)">YouTube Chat: Disconnected</div>
           <details style="margin-top:6px">
@@ -432,13 +422,12 @@
             <div id="ssnStatusText" style="font-size:12px;color:var(--muted);margin-top:4px">SSN: Disconnected</div>
             <button style="margin-top:6px" onclick="copyUrl('/api/chat')">Copy Webhook URL (/api/chat)</button>
           </details>
-          <h3 style="margin-top:8px">OBS Browser Source Overlays (Optional)</h3>
+          <h3 style="margin-top:8px">Use the overlay in another app (optional)</h3>
           <p style="color:var(--muted);margin:0;font-size:12px">Paste into OBS → Sources → Browser (includes Chat, AI Crew, Pinned Card, Goal &amp; Poll):</p>
           <div class="row">
             <button onclick="copyUrl('/overlay?layout=16x9')">Copy 16:9 Overlay URL</button>
             <button onclick="copyUrl('/overlay?layout=9x16')">Copy 9:16 Overlay URL</button>
           </div>
-          <div id="obsPluginsInfo" style="font-size:11px;color:var(--muted);margin-top:4px">OBS Plugins: checking...</div>
         </div>
       </div>
     </main>
@@ -456,7 +445,7 @@
       </div>
       <div class="row">
         <button onclick="testAllWidgets()">Test Widgets</button>
-        <button id="btnVcam" onclick="obsAction('toggleVirtualCam')">Virtual Cam (TikTok)</button>
+        <button id="btnVcam" onclick="obsAction('toggleVirtualCam')">Virtual Cam</button>
         <button id="btnReplay" onclick="toggleReplayBuffer()" title="Toggle Replay Buffer">Replay</button>
         <button class="mini-btn" onclick="saveReplayClip()" title="Save 30s Clip (F9)">Save Clip</button>
         <button id="btnRecord" onclick="obsAction('toggleRecord')">REC</button>
@@ -474,8 +463,7 @@
       </div>
       <div class="modal-nav">
         <button class="active" onclick="switchSetPane('general', this)">General &amp; Health</button>
-        <button onclick="switchSetPane('stream', this)">Stream (RTMP)</button>
-        <button onclick="switchSetPane('video', this)">Video &amp; Scaling</button>
+        <button onclick="switchSetPane('video', this)">Video &amp; Recording</button>
         <button onclick="switchSetPane('audio', this)">Audio &amp; Mic</button>
       </div>
       <div class="modal-body">
@@ -483,8 +471,8 @@
           <h3 style="margin:0">Streaming Engine &amp; Auto-Optimizer</h3>
           <div class="row">
             <div class="seg" title="Active Streaming Engine">
-              <button id="engObsBtn" class="active" onclick="setEngineMode('obs')">OBS Pro</button>
-              <button id="engStandaloneBtn" onclick="setEngineMode('standalone')">Standalone (GPU)</button>
+              <button id="engObsBtn" class="active" onclick="setEngineMode('obs')">Studio</button>
+              <button id="engStandaloneBtn" onclick="setEngineMode('standalone')">Direct GPU</button>
             </div>
             <button class="btn-teal" onclick="closeSettings(); openWizard();">Auto-Optimize Wizard</button>
           </div>
@@ -531,25 +519,12 @@
           </div>
         </div>
 
-        <div id="pane-stream" class="set-pane">
-          <h3 style="margin:0">Primary Stream Destination (Saved into OBS)</h3>
-          <div class="row">
-            <button class="mini-btn" onclick="setRtmpPreset('rtmp://live.twitch.tv/app')">Twitch</button>
-            <button class="mini-btn" onclick="setRtmpPreset('rtmp://a.rtmp.youtube.com/live2')">YouTube</button>
-            <button class="mini-btn" onclick="setRtmpPreset('rtmps://fa723fc1b171.global-contribute.live-video.net/app')">Kick</button>
-            <button class="mini-btn" onclick="setRtmpPreset('rtmps://live-api-s.facebook.com:443/rtmp/')">Facebook Live</button>
-          </div>
-          <label>RTMP Server URL <input id="rtmpServer" placeholder="rtmp://live.twitch.tv/app or rtmp://a.rtmp.youtube.com/live2" /></label>
-          <label>Stream Key <input id="rtmpKey" type="password" placeholder="Paste stream key" /></label>
-          <button class="btn-teal" onclick="saveStreamSettings()">Save Stream Key to OBS</button>
-        </div>
-
         <div id="pane-video" class="set-pane">
-          <h3 style="margin:0">Video Resolution &amp; Monitor Scaling (OBS)</h3>
+          <h3 style="margin:0">Picture size and speed</h3>
           <div id="displayDetectedInfo" style="font-size:12px;color:var(--teal)">Detecting monitor...</div>
-          <p id="currentVideoInfo" style="color:var(--muted);margin:0">Connect OBS to view current canvas &amp; output scaling.</p>
+          <p id="currentVideoInfo" style="color:var(--muted);margin:0">Start the engine to see the current settings.</p>
           <div class="row">
-            <label style="flex:1">Base (Canvas / Monitor)
+            <label style="flex:1">Scene size
               <select id="vidBase">
                 <option value="3840x2160">3840x2160 (4K)</option>
                 <option value="2560x1440">2560x1440 (1440p)</option>
@@ -558,7 +533,7 @@
                 <option value="1080x1920">1080x1920 (Vertical 9:16)</option>
               </select>
             </label>
-            <label style="flex:1">Output (Scaled Stream)
+            <label style="flex:1">Stream size
               <select id="vidOutput">
                 <option value="3840x2160">3840x2160 (4K)</option>
                 <option value="2560x1440">2560x1440 (1440p)</option>
@@ -575,8 +550,8 @@
               </select>
             </label>
           </div>
-          <button class="btn-teal" onclick="applyCustomScaling()">Apply Custom Scaling to OBS</button>
-          <div style="font-size:11px;color:var(--muted);margin-top:4px">1-Click Beginner Presets:</div>
+          <button class="btn-teal" onclick="applyCustomScaling()">Apply</button>
+          <div style="font-size:11px;color:var(--muted);margin-top:4px">Or pick a ready setting:</div>
           <div class="row">
             <button onclick="applyVideoPreset('4k60')">4K 60 FPS</button>
             <button onclick="applyVideoPreset('1440p60')">1440p 60 FPS</button>
@@ -585,10 +560,17 @@
             <button onclick="applyVideoPreset('720p60')">720p 60 FPS</button>
             <button onclick="applyVideoPreset('vertical1080p60')">1080x1920 Vertical</button>
           </div>
+          <label>Recordings and clips are saved in
+            <div class="row">
+              <input id="recFolder" style="flex:1" placeholder="Start the engine to see the folder" />
+              <button onclick="saveRecFolder()">Change</button>
+              <button onclick="post('/api/obs/recordings')">Open Folder</button>
+            </div>
+          </label>
         </div>
 
         <div id="pane-audio" class="set-pane">
-          <h3 style="margin:0">CPU Mic Listener Device (0 GB VRAM)</h3>
+          <h3 style="margin:0">Microphone for the AI Crew</h3>
           <label>Select Microphone
             <select id="micDeviceSelect"><option value="">System Default Mic</option></select>
           </label>
@@ -616,7 +598,7 @@
   <div id="wizardModal" class="modal-bg" role="dialog" aria-modal="true" aria-label="Setup wizard">
     <div class="modal" style="grid-template-columns:1fr;height:auto;max-height:88vh">
       <div class="modal-head">
-        <span>Auto-Optimize Setup Wizard (Hardware + Speed Test)</span>
+        <span>Auto-Optimize Setup</span>
         <button class="mini-btn" onclick="closeWizard()">Close</button>
       </div>
       <div class="modal-body">
@@ -627,7 +609,7 @@
           <div class="msg ai"><strong>Recommended Settings:</strong> <span id="wizRec"></span></div>
           <div class="row" style="justify-content:flex-end">
             <button onclick="runWizardScan()">Re-Run Test</button>
-            <button class="btn-teal" onclick="applyWizard()">1-Click Apply Recommended Settings</button>
+            <button class="btn-teal" onclick="applyWizard()">Use These Settings</button>
           </div>
         </div>
       </div>
@@ -643,29 +625,48 @@
       </div>
       <div class="modal-body" style="gap:10px">
         <div class="row" style="justify-content:space-between">
-          <span style="color:var(--muted);font-size:12px">Click any detected hardware/window or add a preset:</span>
+          <span style="color:var(--muted);font-size:12px">Pick what viewers should see or hear in this scene.</span>
           <button class="mini-btn" onclick="refreshSourcePicker()">Refresh Devices</button>
         </div>
-        <div id="sourcePickerList" style="display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto"></div>
-        <div class="row" style="border-top:1px solid var(--border);padding-top:10px">
-          <button class="btn-teal" id="addPresetBtn" onclick="addSelectedSource()">Add preset</button>
-        </div>
+        <div id="sourcePickerList" style="display:flex;flex-direction:column;gap:6px;overflow-y:auto"></div>
+        <input id="mediaFile" type="file" hidden accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.mp4,.mov,.mkv,.webm,.mp3,.wav,.m4a,.ogg,.flac" onchange="addMediaFile(this)" />
       </div>
     </div>
+  </div>
+
+  <!-- Edit Source Modal -->
+  <div id="sourceEditModal" class="modal-bg" role="dialog" aria-modal="true" aria-label="Edit source">
+    <form class="modal" style="grid-template-columns:1fr;height:auto;width:min(460px,92vw)" onsubmit="event.preventDefault(); saveSourceEdit()">
+      <div class="modal-head">
+        <span>Edit Source</span>
+        <button type="button" class="mini-btn" onclick="closeModal('sourceEditModal')">Close</button>
+      </div>
+      <div class="modal-body">
+        <label>Name <input id="srcName" maxlength="80" /></label>
+        <label data-field="text">Text <textarea id="srcText" rows="3" maxlength="2000"></textarea></label>
+        <label data-field="url">Web address <input id="srcUrl" placeholder="https://..." /></label>
+        <label data-field="color">Color <input id="srcColor" type="color" style="height:32px;padding:2px;width:90px" /></label>
+        <label data-field="looping" class="row" style="flex-direction:row;align-items:center"><input id="srcLoop" type="checkbox" /> Play again when it ends</label>
+        <div class="row" style="justify-content:flex-end">
+          <button type="button" onclick="closeModal('sourceEditModal')">Cancel</button>
+          <button class="btn-teal">Save</button>
+        </div>
+      </div>
+    </form>
   </div>
 
   <!-- Scene Prompt Modal -->
   <div id="scenePromptModal" class="modal-bg" role="dialog" aria-modal="true" aria-label="New scene">
     <div class="modal" style="grid-template-columns:1fr;height:auto;width:min(400px,92vw)">
       <div class="modal-head">
-        <span>Create New Scene</span>
+        <span id="sceneModalTitle">Create New Scene</span>
         <button class="mini-btn" onclick="closeScenePrompt()">Close</button>
       </div>
       <div class="modal-body">
-        <label>Scene Name <input id="newSceneNameInput" value="Just Chatting" /></label>
+        <label>Scene Name <input id="newSceneNameInput" maxlength="80" /></label>
         <div class="row" style="justify-content:flex-end">
           <button onclick="closeScenePrompt()">Cancel</button>
-          <button class="btn-teal" onclick="confirmAddScene()">Create Scene</button>
+          <button class="btn-teal" id="sceneModalOk" onclick="confirmScene()">Create Scene</button>
         </div>
       </div>
     </div>

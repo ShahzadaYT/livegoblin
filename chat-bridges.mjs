@@ -6,7 +6,7 @@ const fatal = (msg) => Object.assign(new Error(msg), { fatal: true });
 const getFetch = (url, opts = {}) => fetch(url, { signal: AbortSignal.timeout(10000), ...opts, headers: { 'User-Agent': UA, 'Accept-Language': 'en', ...(opts.headers || {}) } });
 
 export function parseTwitchLine(line) {
-  const m = String(line).match(/^(?:@(\S+) )?(?::([^!\s]+)\S* )?([A-Z0-9]+)(?: (?!:)([^:]*?))?(?: :(.*))?$/);
+  const m = String(line).match(/^(?:@(\S+) )?(?::([^!\s]+)\S* )?([A-Z0-9]+)(?: (?!:)([^:]*?))?(?: :(.*))?$/s);
   if (!m) return null;
   const tags = Object.fromEntries((m[1] || '').split(';').filter(Boolean).map((t) => {
     const i = t.indexOf('=');
@@ -29,13 +29,13 @@ export function parseYouTubeAction(action) {
 export function parseYouTubeInput(raw) {
   const s = String(raw || '').trim();
   if (/^[A-Za-z0-9_-]{11}$/.test(s)) return { videoId: s };
-  if (/^@[\w.-]{3,40}$/.test(s)) return { handle: s };
+  if (/^@[\p{L}\p{N}\p{M}_.·-]{3,40}$/u.test(s)) return { handle: s };
   try {
     const u = new URL(/^https?:/i.test(s) ? s : `https://${s}`);
     if (!/(^|\.)(youtube\.com|youtu\.be)$/i.test(u.hostname)) return null;
     const id = u.searchParams.get('v') || (u.hostname.endsWith('youtu.be') ? u.pathname.slice(1) : u.pathname.match(/^\/(?:live|embed|shorts)\/([^/]+)/)?.[1]);
     if (/^[A-Za-z0-9_-]{11}$/.test(id || '')) return { videoId: id };
-    const handle = u.pathname.match(/^\/(@[\w.-]{3,40})/)?.[1];
+    const handle = decodeURIComponent(u.pathname).match(/^\/(@[\p{L}\p{N}\p{M}_.·-]{3,40})/u)?.[1];
     return handle ? { handle } : null;
   } catch { return null; }
 }
@@ -83,8 +83,13 @@ export function createChatBridges(hooks) {
     const ws = new WebSocket(url);
     ctl.ws = ws;
     const mine = () => !ctl.stopped && ctl.ws === ws;
+    // A connection can die without saying so. Ask every 30 seconds, and reopen when nothing came back since the last question.
+    let heard = true;
+    const alive = setInterval(() => { if (!heard) return ws.terminate(); heard = false; if (ws.readyState === 1) ws.ping(); }, 30000);
+    ws.on('pong', () => { heard = true; });
+    ws.on('close', () => clearInterval(alive));
     ws.on('open', () => mine() && onOpen(ws));
-    ws.on('message', (raw) => { if (mine()) { try { onText(raw.toString(), ws); } catch {} } });
+    ws.on('message', (raw) => { heard = true; if (mine()) { try { onText(raw.toString(), ws); } catch {} } });
     ws.on('error', (err) => mine() && ctl.dropped(err));
     ws.on('close', () => mine() && ctl.dropped());
   }
@@ -99,6 +104,7 @@ export function createChatBridges(hooks) {
     },
     onText(raw, ws) {
       for (const line of raw.split('\r\n')) {
+        if (line.length > 16384) continue; // far over what Twitch sends
         if (line.startsWith('PING')) { ws.send('PONG :tmi.twitch.tv\r\n'); continue; }
         const p = parseTwitchLine(line);
         if (!p) continue;
@@ -152,11 +158,13 @@ export function createChatBridges(hooks) {
     const headers = { Cookie: 'SOCS=CAI' }; // skips the EU cookie page, which has no chat data
     let id = videoId;
     if (handle) {
-      const page = await (await getFetch(`https://www.youtube.com/${handle}/live`, { headers })).text();
+      const page = await (await getFetch(`https://www.youtube.com/${encodeURI(handle)}/live`, { headers })).text();
       id = page.match(/rel="canonical" href="https:\/\/www\.youtube\.com\/watch\?v=([\w-]{11})"/)?.[1];
       if (!id) throw new Error(`${handle} is not live right now, checking again...`);
     }
-    const html = await (await getFetch(`https://www.youtube.com/live_chat?is_popout=1&v=${id}`, { headers })).text();
+    const chatPage = await getFetch(`https://www.youtube.com/live_chat?is_popout=1&v=${id}`, { headers });
+    if (!chatPage.ok) throw new Error(`YouTube answered ${chatPage.status}, trying again...`);
+    const html = await chatPage.text();
     const key = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1];
     const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1];
     let continuation = html.match(/"continuation":"([^"]+)"/)?.[1];

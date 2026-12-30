@@ -46,11 +46,10 @@
     .wrap.layout-16x9.pos-bottom-left { left: 32px; bottom: 32px; width: 460px; transform-origin: bottom left; }
     .wrap.layout-16x9.pos-bottom-right { right: 32px; bottom: 32px; width: 460px; transform-origin: bottom right; }
     .wrap.layout-16x9.pos-top-left { left: 32px; top: 76px; width: 460px; transform-origin: top left; }
-    .wrap.layout-9x16.mobile-compact { left: 36px; right: 36px; top: 45%; bottom: auto; }
-    .wrap.layout-9x16.mobile-split { left: 36px; right: 36px; top: 45%; bottom: auto; }
-    .wrap.layout-9x16.mobile-full { left: 36px; right: 36px; top: 45%; bottom: auto; }
+    .wrap.layout-9x16 { left: 36px; width: calc((100% - 72px) / var(--ov-scale)); top: 45%; transform-origin: top left; }
     body.layout-9x16 .live-badge { top: 12%; left: 36px; }
     body.layout-9x16 .top-widgets { left: 36px; right: 36px; top: auto; bottom: 15%; width: auto; }
+    body:has(.pos-bottom-right) .pinned { right: auto; left: 32px; }
     body.layout-9x16 .pinned { display: none !important; }
     body.game-mode .goal-pill, body.game-mode .poll-card, body.game-mode .card, body.game-mode .pinned, body.game-mode .live-badge {
       backdrop-filter: none;
@@ -107,7 +106,6 @@
   <script>
     const params = new URLSearchParams(location.search);
     const layout = params.get('layout') === '9x16' ? '9x16' : '16x9';
-    let mobileLayout = params.get('mobileLayout') || 'compact';
     const maxItems = Number(params.get('max') || 3);
     const fadeSec = Number(params.get('fade') ?? 25);
     let currentTheme = { theme: 'glass', accent: '#31c4a8', fontSize: 'md', opacity: 86, showChat: true, showLiveBadge: false, chatPos: 'bottom-left', scale: 100 };
@@ -122,7 +120,7 @@
     function applyClassesAndTheme() {
       document.body.className = `layout-${layout} theme-${currentTheme.theme || 'glass'}${isGameMode ? ' game-mode' : ''}`;
       wrap.className = layout === '9x16'
-        ? `wrap layout-9x16 mobile-${mobileLayout}`
+        ? 'wrap layout-9x16'
         : `wrap layout-16x9 pos-${currentTheme.chatPos || 'bottom-left'}`;
       wrap.style.display = currentTheme.showChat === false ? 'none' : 'flex';
       liveBadgeEl.style.display = currentTheme.showLiveBadge ? 'inline-flex' : 'none';
@@ -186,13 +184,29 @@
       }
     }
 
+    // Two short notes, only inside the streaming engine, so viewers hear them and the previews in the app stay silent.
+    let audio = null;
+    function alertSound() {
+      if (!window.obsstudio || currentTheme.alertSound === false) return;
+      try {
+        audio ??= new AudioContext();
+        [[784, 0], [1175, 0.12]].forEach(([freq, at]) => {
+          const osc = audio.createOscillator(), gain = audio.createGain(), t = audio.currentTime + at;
+          osc.frequency.value = freq;
+          gain.gain.setValueAtTime(0.18, t);
+          gain.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+          osc.connect(gain).connect(audio.destination);
+          osc.start(t); osc.stop(t + 0.45);
+        });
+      } catch {}
+    }
+
     function connect() {
       const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
       ws.onmessage = (ev) => {
         const { event, payload } = JSON.parse(ev.data);
         if (event === 'init') {
           wrap.innerHTML = '';
-          if (payload.preferences?.mobileLayout && !params.get('mobileLayout')) mobileLayout = payload.preferences.mobileLayout;
           if (payload.preferences?.gameMode !== undefined) isGameMode = Boolean(payload.preferences.gameMode);
           if (payload.overlayTheme) currentTheme = payload.overlayTheme;
           applyClassesAndTheme();
@@ -201,14 +215,13 @@
           renderGoal(payload.goal);
           renderPoll(payload.poll);
         } else if (event === 'preferences' && payload) {
-          if (payload.mobileLayout && !params.get('mobileLayout')) mobileLayout = payload.mobileLayout;
           if (payload.gameMode !== undefined) isGameMode = Boolean(payload.gameMode);
           applyClassesAndTheme();
         } else if (event === 'overlay_theme' && payload) {
           currentTheme = payload;
           applyClassesAndTheme();
         } else if (event === 'chat_message') addCard(payload);
-        else if (event === 'stream_alert') addCard({ alert: payload.type, user: payload.user, text: payload.detail || '' });
+        else if (event === 'stream_alert') { addCard({ alert: payload.type, user: payload.user, text: payload.detail || '' }); alertSound(); }
         else if (event === 'pinned_message') renderPinned(payload);
         else if (event === 'goal_state') renderGoal(payload);
         else if (event === 'poll_state') renderPoll(payload);

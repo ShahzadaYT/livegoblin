@@ -158,11 +158,11 @@ async function main() {
     await check('UI, Overlays, Widgets & AI Crew', async () => {
       const home = await req('/');
       assert.equal(home.status, 200);
-      assert.ok(home.text.includes('Standalone (GPU)'));
+      assert.ok(home.text.includes('Direct GPU'));
       assert.ok(home.text.includes('Auto-Optimize'));
       assert.ok(home.text.includes('stageOv16'));
-      assert.ok(home.text.includes('stageOv9'));
-      assert.ok(home.text.includes('Connect Live Chat'));
+      assert.ok(home.text.includes('phonePreview'));
+      assert.ok(home.text.includes('Connect Twitch'));
       assert.ok(home.text.includes('Install AI Mic Engine'));
       assert.ok(home.text.includes('sourcePickerModal'));
       assert.ok(!home.text.includes('Launch OBS Backend'));

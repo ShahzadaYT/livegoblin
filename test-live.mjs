@@ -1,8 +1,9 @@
 // Live check against a real OBS engine and local RTMP receivers (nothing is streamed off this PC).
 // Usage: node test-live.mjs <OBS folder with bin/64bit/obs64.exe>
-// Three parts run at the same time, each with its own ports and temporary data folder. Your own settings are never used.
+// Four parts run at the same time, each with its own ports and temporary data folder. Your own settings are never used.
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, execFileSync } from 'node:child_process';
@@ -11,19 +12,19 @@ import OBSWebSocket from 'obs-websocket-js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENGINE = path.resolve(process.argv[2] || '');
-const PARTS = ['sources', 'stream', 'direct'];
+const PARTS = ['sources', 'stream', 'direct', 'limits'];
 const PART = process.argv[3];
 if (!process.argv[2] || !fs.existsSync(path.join(ENGINE, 'bin', '64bit', 'obs64.exe'))) {
   console.error('Usage: node test-live.mjs <OBS folder>'); process.exit(2);
 }
 if (!PART) {
-  const codes = await Promise.all(PARTS.map((part) => new Promise((resolve) => {
+  const codes = await Promise.all(PARTS.map((part, i) => new Promise((resolve) => setTimeout(() => { // several OBS engines started in the same second can block each other
     const p = spawn(process.execPath, [fileURLToPath(import.meta.url), ENGINE, part], { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     p.stdout.on('data', (d) => { out += d; });
     p.stderr.on('data', (d) => { out += d; });
     p.on('close', (code) => { console.log(`--- ${part} ---\n${out}`); resolve(code); });
-  })));
+  }, i * 2500))));
   console.log(codes.every((c) => c === 0) ? 'ALL LIVE PARTS PASSED' : 'SOME LIVE CHECKS FAILED');
   process.exit(codes.every((c) => c === 0) ? 0 : 1);
 }
@@ -34,7 +35,7 @@ const DATA = fs.mkdtempSync(path.join(os.tmpdir(), `livegoblin-test-${PART}-`));
 const RUNTIME = path.join(DATA, 'runtime', 'obs');
 const REC = path.join(DATA, 'rec'); fs.mkdirSync(REC, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-setTimeout(() => { console.log('FAIL  Took longer than 100 s'); srv.kill(); process.exit(1); }, 100000).unref();
+setTimeout(() => { console.log('FAIL  Took longer than 130 s'); srv.kill(); process.exit(1); }, 130000).unref();
 const results = [];
 const rec = (name, ok, info = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? `  [${info}]` : ''}`); };
 const step = async (name, fn) => { try { const r = await fn(); rec(name, r.ok, r.info); } catch (e) { rec(name, false, `threw: ${e.message}`); } };
@@ -68,6 +69,7 @@ try {
   if (PART === 'sources') await sources();
   if (PART === 'stream') await stream();
   if (PART === 'direct') await direct();
+  if (PART === 'limits') await limits();
 } catch (e) { rec('Part finished', false, e.stack); } finally {
   await Promise.race([side.disconnect().catch(() => {}), sleep(1500)]);
   await Promise.race([post('/api/shutdown').catch(() => {}), sleep(16000)]);
@@ -86,10 +88,31 @@ async function sources() {
     const o = new OBSWebSocket();
     try { await Promise.race([o.connect(`ws://127.0.0.1:${OBS_PORT}`), sleep(4000).then(() => { throw new Error('refused'); })]); await o.disconnect(); return { ok: false, info: 'any program or web page can control OBS and read the stream key' }; } catch (e) { return { ok: true, info: e.message.slice(0, 60) }; }
   });
-  await step('Starter scenes', async () => { const r = await post('/api/obs/scene/starter'); return { ok: r.json.scenes?.includes('Live Scene'), info: r.json.scenes?.join(', ') }; });
+  await step('Starter scenes', async () => { const r = await post('/api/obs/scene/starter'); return { ok: r.json.scenes?.includes('Live Scene') && !r.json.scenes.includes('Scene'), info: r.json.error || r.json.scenes?.join(', ') }; });
   await step('Overlay source points at this server and fills canvas', async () => {
     const v = await side.call('GetVideoSettings'); const s = await side.call('GetInputSettings', { inputName: 'LiveGoblin Overlay' });
     return { ok: s.inputSettings.url.includes(`:${PORT}/`), info: `${s.inputSettings.url} canvas ${v.baseWidth}x${v.baseHeight}` };
+  });
+  await step('Starter scenes are not black and pressing the button twice changes nothing', async () => {
+    const count = async () => (await Promise.all((await side.call('GetSceneList')).scenes.map((s) => side.call('GetSceneItemList', { sceneName: s.sceneName })))).map((x) => x.sceneItems.map((i) => i.sourceName).join('+')).join(' | ');
+    const a = await count(); await post('/api/obs/scene/starter'); const b = await count();
+    return { ok: a === b && /My Screen\+PC Sound/.test(a) && /Be Right Back background\+Be Right Back text/.test(a), info: a };
+  });
+  await step('Scenes can be renamed and deleted', async () => {
+    await post('/api/obs/scene/create', { sceneName: 'Tmp' }); const a = await post('/api/obs/scene/rename', { sceneName: 'Tmp', newName: 'Ünïcode 游戏 😀' });
+    const clash = await post('/api/obs/scene/rename', { sceneName: 'Live Scene', newName: 'Ünïcode 游戏 😀' }); const has = async () => (await get('/api/state')).obs.scenes.includes('Ünïcode 游戏 😀'); const seen = await until(has, 2000);
+    const b = await post('/api/obs/scene/remove', { sceneName: 'Ünïcode 游戏 😀' }); const gone = await until(async () => !(await has()), 2000); await post('/api/obs/scene', { sceneName: 'Live Scene' });
+    return { ok: Boolean(seen && gone) && clash.status === 400, info: `${a.status} ${clash.status} ${b.status} shown=${Boolean(seen)} gone=${Boolean(gone)}` };
+  });
+  await step('Text, picture and video files can be added and edited', async () => {
+    const t = (await post('/api/obs/source/add', { kind: 'text', sourceName: 'T' })).json.added;
+    await post('/api/obs/source/edit', { sourceName: t, newName: 'Title', text: 'Hello <b>', color: '#ff0080' }); const f = await get('/api/obs/source/fields?name=Title');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const up = async (name) => { const r = await fetch(`${BASE}/api/obs/source/file?name=${encodeURIComponent(name)}`, { method: 'POST', body: png }); return { status: r.status, ...(await r.json()) }; };
+    const img = await up('../../logo.png'), bad = await up('x.exe'); const g = await side.call('GetInputSettings', { inputName: img.added });
+    const inside = path.dirname(g.inputSettings.file) === path.join(DATA, 'media');
+    for (const n of ['Title', img.added]) await side.call('RemoveInput', { inputName: n });
+    return { ok: f.text === 'Hello <b>' && f.color === '#ff0080' && img.status === 200 && inside && bad.status === 400, info: `${f.text} ${f.color} ${img.added} inside=${inside} exe=${bad.status}` };
   });
   const dev = await get('/api/devices/detect');
   const picks = [
@@ -165,13 +188,27 @@ async function stream() {
     return { ok: r.status === 200 && a.pk > 60 && b.pk > 60, info: `${r.json.error || ''} A: ${a.txt} | B: ${b.txt} err=${st.multistream.lastError}` };
   });
   await step('Platform key is not left behind after multistream', async () => { const { streamServiceSettings: v } = await side.call('GetStreamServiceSettings'); return { ok: !['one', 'two', 'hub'].includes(v.key), info: v.key ? 'a key is set' : 'empty' }; });
+  await step('A wide and a phone platform at the same time', async () => {
+    await post('/api/multistream/destinations/toggle', { id: 'two', vertical: true });
+    const f1 = path.join(DATA, 'wide.mkv'), f2 = path.join(DATA, 'phone.mkv'); const s1 = sink(P1, 'one', f1), s2 = sink(P2, 'two', f2); await sleep(700);
+    const r = await post('/api/multistream/start'); await sleep(8000); const st = await get('/api/state');
+    await post('/api/multistream/stop'); await sleep(2500); killAll(s1, s2); const a = probe(f1), b = probe(f2);
+    return { ok: r.status === 200 && st.multistream.live.length === 2 && a.v?.width === 1920 && b.v?.width === 720 && b.v?.height === 1280 && b.pk > 200 && Boolean(b.a), info: `${r.json.error || ''} A: ${a.txt} | B: ${b.txt} ~${Math.round(b.kb * 8 / 8)} kbps trouble=${JSON.stringify(st.multistream.trouble)}` };
+  });
+  await step('One phone platform alone', async () => {
+    await post('/api/multistream/destinations/toggle', { id: 'one' }); await post('/api/hub/preferences', { phoneLayout: 'split' });
+    const f = path.join(DATA, 'phone1.mkv'); const k = sink(P2, 'two', f); await sleep(700);
+    const r = await post('/api/multistream/start'); await sleep(6000); await post('/api/multistream/stop'); await sleep(2500); killAll(k); const b = probe(f);
+    await post('/api/multistream/destinations/toggle', { id: 'one' });
+    return { ok: r.status === 200 && b.v?.height === 1280 && b.pk > 100, info: `${r.json.error || ''} ${b.txt}` };
+  });
   await dest('gone', DEAD);
   await step('One dead platform does not stop the other', async () => {
     await post('/api/multistream/destinations/delete', { id: 'two' });
     const f = path.join(DATA, 'dead.mkv'); const s = sink(P1, 'one', f); await sleep(700);
-    const r = await post('/api/multistream/start'); await sleep(8000); const live = (await get('/api/state')).multistream.active;
+    const r = await post('/api/multistream/start'); await sleep(8000); const { active: live, trouble } = (await get('/api/state')).multistream;
     await post('/api/multistream/stop'); await sleep(2500); killAll(s); const p = probe(f);
-    return { ok: r.status === 200 && live && p.pk > 100, info: `${r.json.error || ''} live=${live} ${p.txt}` };
+    return { ok: r.status === 200 && live && p.pk > 100 && 'gone' in trouble && !('one' in trouble), info: `${r.json.error || ''} live=${live} trouble=${Object.keys(trouble)} ${p.txt}` };
   });
   await step('Unreachable platform gives a clear error, not a fake "live"', async () => {
     await post('/api/multistream/destinations/delete', { id: 'one' });
@@ -185,6 +222,87 @@ async function stream() {
     const f = fs.readdirSync(REC).filter((x) => !/replay/i.test(x)).map((x) => path.join(REC, x)).at(-1); const p = f ? probe(f) : { pk: 0, txt: 'no file' };
     const left = await portOpen();
     return { ok: shown && p.pk > 30 && !left, info: `shownRecording=${shown} ${p.txt} obsLeftRunning=${left}` };
+  });
+}
+
+// Everything here once broke the app.
+async function limits() {
+  const service = path.join(RUNTIME, 'config/obs-studio/basic/profiles/Untitled/service.json');
+  const live = async () => { const s = await get('/api/state'); return s.multistream.active || s.obs.streaming || s.standalone.active; };
+  const nobody = async (url, engine) => { const t = Date.now(); await post(url, { resolution: '1280x720' }); const ended = await until(async () => !(await live()), 15000); const e = (await get('/api/state'))[engine].lastError; return { ok: Boolean(ended) && /could not connect to any platform/.test(e), info: `after ${((Date.now() - t) / 1000).toFixed(1)}s: ${e}` }; };
+  await dest('dead1', DEAD); await dest('dead2', DEAD + 1);
+  await step('Two dead platforms give an error, not "live"', async () => { return nobody('/api/multistream/start', 'multistream'); });
+  await step('Direct GPU with two dead platforms gives an error', async () => { return nobody('/api/standalone/start', 'standalone'); });
+  for (const id of ['dead1', 'dead2']) await post('/api/multistream/destinations/delete', { id });
+  await dest('one', P1); await dest('two', P2);
+  for (const wait of [150, 900]) await step(`End Stream ${wait} ms after Go Live really ends it`, async () => {
+    const k = [sink(P1, 'one', path.join(DATA, 'x1.mkv')), sink(P2, 'two', path.join(DATA, 'x2.mkv'))]; await sleep(500);
+    const go = post('/api/multistream/start'); await sleep(wait); const stop = await post('/api/multistream/stop'); const r = await go; await sleep(1500); const on = await live(); killAll(...k);
+    return { ok: (r.status === 409 || wait > 500) && stop.status === 200 && !on, info: `start=${r.status} stop=${stop.status} live=${on}` };
+  });
+  await step('Both engines cannot go live together', async () => {
+    const k = [sink(P1, 'one', path.join(DATA, 'x1.mkv')), sink(P2, 'two', path.join(DATA, 'x2.mkv'))]; await sleep(500);
+    const a = post('/api/standalone/start', { resolution: '1280x720' }); await sleep(200); const b = await post('/api/multistream/start'); const ra = await a; await post('/api/standalone/stop'); await sleep(1500); killAll(...k);
+    return { ok: ra.status === 200 && b.status === 409, info: `direct=${ra.status} studio=${b.status}` };
+  });
+  await step('A live stream cannot be hidden, and a deleted key stays secret', async () => {
+    await post('/api/multistream/destinations', { id: 'sec', platform: 'custom', name: 'sec', server: `rtmp://127.0.0.1:${DEAD}/live`, key: 'SECRETKEY99' });
+    await post('/api/multistream/destinations/delete', { id: 'two' }); const k = sink(P1, 'one', path.join(DATA, 'x1.mkv')); await sleep(500);
+    const r = await post('/api/multistream/start'); await post('/api/multistream/destinations/delete', { id: 'sec' });
+    const s = [await post('/api/obs/disconnect'), await post('/api/obs/connect', { url: 'ws://127.0.0.1:9' }), await post('/api/obs/launch')].map((x) => x.status), on = await live();
+    const relay = Number(execFileSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${srv.pid} and Name='ffmpeg.exe'").ProcessId`], { encoding: 'utf8' })); process.kill(relay);
+    const ended = await until(async () => !(await live()), 6000), m = (await get('/api/state')).multistream; k.kill();
+    return { ok: r.status === 200 && s.every((x) => x === 409) && on && ended && Boolean(m.lastError) && !JSON.stringify(m).includes('SECRETKEY99'), info: `start=${r.status} ${s} live=${on} ended=${ended} "${m.lastError}"` };
+  });
+  await step('A crash while live leaves no readable key', async () => {
+    const pid = Number(execFileSync('powershell', ['-NoProfile', '-Command', `(Get-NetTCPConnection -LocalPort ${OBS_PORT} -State Listen).OwningProcess`], { encoding: 'utf8' }));
+    fs.writeFileSync(service, JSON.stringify({ type: 'rtmp_custom', settings: { server: 'rtmp://x/y', key: 'one' } })); process.kill(pid);
+    await until(async () => !(await get('/api/health')).obsConnected, 5000); const up = await until(async () => (await get('/api/health')).obsConnected, 30000);
+    const left = fs.existsSync(service) && fs.readFileSync(service, 'utf8').includes('"one"');
+    return { ok: Boolean(up) && !left, info: `back=${Boolean(up)} keyLeft=${left}` };
+  });
+  await step('Another canvas size works with Replay on, and full layers still fill it', async () => {
+    const st = await post('/api/obs/scene/starter'); if (st.status !== 200) return { ok: false, info: `starter: ${st.status} ${st.json.error}` };
+    const rp = await post('/api/obs/replay/toggle'); if (rp.status !== 200) return { ok: false, info: `replay: ${rp.status} ${rp.json.error}` };
+    const r = await post('/api/obs/settings/video', { baseWidth: 1080, baseHeight: 1920, outputWidth: 1080, outputHeight: 1920, fps: 60 }); await sleep(800); const s = (await get('/api/state')).obs, t = s.sources.find((x) => x.sourceName === 'My Screen')?.transform;
+    if (s.replayActive) await post('/api/obs/replay/toggle'); await sleep(500); await post('/api/obs/settings/video', { baseWidth: 1920, baseHeight: 1080, outputWidth: 1920, outputHeight: 1080, fps: 60 });
+    return { ok: r.status === 200 && s.replayActive && s.canvasHeight === 1920 && Math.round(t.width) === 1080, info: `${r.status} ${r.json.error || ''} replay=${s.replayActive} ${s.canvasWidth}x${s.canvasHeight} layer=${Math.round(t?.width)}x${Math.round(t?.height)}` };
+  });
+  await step('Studio mode shows a scene to viewers only after Transition; the mixer says what they hear', async () => {
+    await post('/api/obs/scene', { sceneName: 'Live Scene' }); await sleep(600); const heard = (s) => s.audioInputs.find((a) => a.name === 'PC Sound')?.heard; const h1 = heard((await get('/api/state')).obs);
+    await post('/api/obs/studio-mode', { enabled: true }); await post('/api/obs/scene', { sceneName: 'Be Right Back' }); await sleep(600); const a = (await get('/api/state')).obs;
+    await post('/api/obs/studio-transition'); await sleep(1500); const b = (await get('/api/state')).obs; await post('/api/obs/studio-mode', { enabled: false });
+    return { ok: a.currentScene === 'Live Scene' && a.nextScene === 'Be Right Back' && b.currentScene === 'Be Right Back' && h1 === true && heard(b) === false, info: `${a.currentScene} -> ${b.currentScene}, heard ${h1} -> ${heard(b)}` };
+  });
+  await step('Test Widgets gives your own goal back', async () => {
+    await post('/api/overlay/goal', { enabled: true, title: 'Mine', current: 310, target: 500 }); await post('/api/overlay/test-widgets'); const during = (await get('/api/state')).goal.current; await sleep(8500); const g = (await get('/api/state')).goal;
+    return { ok: during === 42 && g.current === 310 && g.title === 'Mine', info: `${during} -> ${g.current}` };
+  });
+  await step('Bad requests get a clear answer', async () => {
+    const cross = (await fetch(`${BASE}/api/devices/detect?refresh=1`, { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status;
+    const odd = await Promise.race([new Promise((ok) => { const c = net.connect(PORT, '127.0.0.1', () => c.write(`GET // HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\n\r\n`)); c.once('data', (d) => { c.destroy(); ok(Number(String(d).split(' ')[1])); }); }), sleep(3000)]);
+    const s = [await post('/api/obs/audio/volume', { inputName: 'x', volumeMul: 'x' }), await post('/api/obs/action', { action: '__proto__' }), await post('/api/obs/action', { action: 'constructor' }), await post('/api/obs/scene', { sceneName: 'nope' })].map((r) => r.status);
+    return { ok: cross === 403 && odd === 400 && s.every((x) => x === 400), info: `${cross} ${odd} ${s}` };
+  });
+  await step('A frozen engine is replaced by itself', async () => {
+    const find = () => execFileSync('powershell', ['-NoProfile', '-Command', `(Get-NetTCPConnection -LocalPort ${OBS_PORT} -State Listen).OwningProcess`], { encoding: 'utf8' }).trim(); const pid = find(), t = Date.now();
+    execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -Name N -Namespace W -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h);'; [W.N]::NtSuspendProcess((Get-Process -Id ${pid}).Handle)`]);
+    const down = await until(async () => !(await get('/api/health')).obsConnected, 22000); const up = down && await until(async () => (await get('/api/health')).obsConnected, 20000);
+    return { ok: Boolean(up) && find() !== pid, info: `back after ${((Date.now() - t) / 1000).toFixed(1)}s` };
+  });
+  await step('A second server on the same port stops with a clear message', async () => {
+    const p = spawn(process.execPath, ['server.mjs'], { cwd: HERE, env: { ...process.env, PORT: String(PORT), LIVEGOBLIN_DATA_DIR: fs.mkdtempSync(path.join(DATA, 'second-')), LIVEGOBLIN_NO_AUTO_OBS: '1' }, stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = ''; p.stderr.on('data', (d) => { err += d; }); const code = await Promise.race([new Promise((r) => p.once('exit', r)), sleep(6000)]); p.kill();
+    return { ok: code === 1 && /already in use/.test(err), info: `exit=${code}` };
+  });
+  await step('Damaged settings do not keep the app from starting', async () => {
+    const bad = ['null', '{"destinations":[null,5],"output":"1080p"}', '{"output":{"outputWidth":0},"channels":{"youtube":"???"},"chatAuto":{"youtube":true}}'];
+    const codes = await Promise.all(bad.map(async (text, i) => {
+      const dir = fs.mkdtempSync(path.join(DATA, 'bad-')); fs.writeFileSync(path.join(dir, 'config.local.json'), text);
+      const p = spawn(process.execPath, ['server.mjs'], { cwd: HERE, env: { ...process.env, PORT: String(PORT + 40 + i), LIVEGOBLIN_DATA_DIR: dir, LIVEGOBLIN_NO_AUTO_OBS: '1' }, stdio: 'ignore' });
+      const ok = await until(() => fetch(`http://127.0.0.1:${PORT + 40 + i}/api/state`).then((r) => r.status, () => 0), 8000); p.kill(); return ok;
+    }));
+    return { ok: codes.every((c) => c === 200), info: codes.join(' ') };
   });
 }
 

@@ -42,7 +42,7 @@ try {
   const out = path.join(data, 'sink.flv');
   sink = spawn(ffmpeg, ['-loglevel', 'error', '-y', '-listen', '1', '-i', `rtmp://127.0.0.1:${SINK}/live/k1`, '-c', 'copy', out], { stdio: 'ignore' });
   await sleep(500);
-  await api('/api/multistream/destinations', { platform: 'custom', name: 'Local', server: `rtmp://127.0.0.1:${SINK}/live`, key: 'k1' });
+  await api('/api/multistream/destinations', { platform: 'custom', name: 'Local', server: `rtmp://127.0.0.1:${SINK}/live`, key: 'k1', vertical: true }); // phone format also proves the built-in FFmpeg can encode
   const live = await api('/api/multistream/start', {});
   assert.ok(!live.error, live.error);
   await sleep(4000);

@@ -5,9 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { pipeline } from 'node:stream/promises';
 import WebSocket, { WebSocketServer } from 'ws';
 import OBSWebSocket from 'obs-websocket-js';
 import { createChatBridges, parseYouTubeInput } from './chat-bridges.mjs';
+import { PHONE_LAYOUTS, phoneFilter, phoneParts } from './phone.mjs';
 import { linkBundledObs, OBS_ENCODERS, preparePortableObs, prepareSystemObs } from './obs-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -95,8 +97,13 @@ const SOURCE_KINDS = {
   mic: { obsKind: 'wasapi_input_capture', settings: {} },
   desktop: { obsKind: 'wasapi_output_capture', settings: {} },
   browser: { obsKind: 'browser_source', settings: { url: `http://127.0.0.1:${PORT}/overlay?layout=16x9`, width: 1920, height: 1080 } },
-  text: { obsKind: 'text_gdiplus_v3', settings: { text: 'LiveGoblin Live' } }
+  text: { obsKind: 'text_gdiplus_v3', settings: { text: 'Your text', font: { face: 'Segoe UI', size: 96, style: 'Bold', flags: 1 } } },
+  web: { obsKind: 'browser_source', settings: { url: 'about:blank', width: 1920, height: 1080 } },
+  image: { obsKind: 'image_source', settings: {} },
+  media: { obsKind: 'ffmpeg_source', settings: { is_local_file: true, looping: true } }
 };
+const MEDIA_DIR = path.join(DATA_DIR, 'media');
+const MEDIA_TYPES = { image: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'], media: ['.mp4', '.mov', '.mkv', '.webm', '.mp3', '.wav', '.m4a', '.ogg', '.flac'] };
 
 // Windows encrypts the keys for this user account (DPAPI). One PowerShell run handles the whole list.
 const dpapiCache = new Map(); // plain -> encrypted
@@ -152,8 +159,7 @@ function loadConfig() {
       gameMode: false,
       engineMode: 'obs',
       wizardCompleted: false,
-      verticalScene: 'Vertical Live (9:16)',
-      mobileLayout: 'compact'
+      phoneLayout: 'fit'
     },
     overlayTheme: {
       theme: 'glass',
@@ -162,6 +168,7 @@ function loadConfig() {
       opacity: 86,
       showChat: true,
       showLiveBadge: false,
+      alertSound: true,
       chatPos: 'bottom-left',
       scale: 100
     },
@@ -183,13 +190,15 @@ function loadConfig() {
   let saved;
   try {
     saved = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8').replace(/^\uFEFF/, ''));
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('it holds no settings');
   } catch (err) {
     const backup = `${CONFIG_PATH}.damaged-${Date.now()}`;
     try { fs.copyFileSync(CONFIG_PATH, backup); } catch {}
     console.error(`Settings file could not be read (${err.message}). A copy is kept at ${backup}.`);
     return defaults;
   }
-  const savedDests = Array.isArray(saved.destinations) ? saved.destinations : [];
+  const savedDests = (Array.isArray(saved.destinations) ? saved.destinations : []).filter((d) => d && typeof d === 'object')
+    .map((d) => ({ ...d, id: String(d.id), name: String(d.name || 'Platform'), server: String(d.server || ''), key: String(d.key || '') }));
   const plain = decryptAll([saved.obsPassword, saved.ai?.apiKey, ...savedDests.map((d) => d.key)]);
   // keyEnc keeps a key that cannot be read right now, so saving never wipes it.
   const unreadable = (v) => (v && !plain(v) ? v : undefined);
@@ -219,12 +228,20 @@ function saveConfig(cfg) {
   };
   // Write a new file and swap it in, so a crash mid-save cannot leave half a settings file.
   const tmp = `${CONFIG_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(out, null, 2), 'utf8');
-  fs.renameSync(tmp, CONFIG_PATH);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(out, null, 2), 'utf8');
+    fs.renameSync(tmp, CONFIG_PATH);
+    lastSaved = structuredClone(cfg);
+  } catch (err) { // the app must not go on with settings that are gone after a restart
+    fs.rmSync(tmp, { force: true });
+    Object.assign(cfg, structuredClone(lastSaved));
+    throw new Error(`Settings could not be saved: ${err.message}`);
+  }
 }
 
 const config = loadConfig();
-if (hasReadableSecrets) saveConfig(config);
+let lastSaved = structuredClone(config);
+if (hasReadableSecrets) { try { saveConfig(config); } catch (err) { console.error(err.message); } }
 const state = {
   obs: {
     connected: false,
@@ -258,8 +275,8 @@ const state = {
   messages: [],
   alerts: [],
   pinnedMessage: null,
-  goal: { enabled: false, title: 'Follower Goal', current: 0, target: 100 },
-  poll: { enabled: false, question: 'Do we clutch this?', opt1: 'Yes (Type 1)', opt2: 'No (Type 2)', votes1: 0, votes2: 0 },
+  goal: { enabled: false, title: 'Follower Goal', current: 0, target: 100, ...config.goal },
+  poll: { enabled: false, question: 'Do we clutch this?', opt1: 'Yes (Type 1)', opt2: 'No (Type 2)', ...config.poll, votes1: 0, votes2: 0 },
   speechContext: [],
   mic: {
     running: false,
@@ -294,6 +311,8 @@ const state = {
     active: false,
     mode: 'idle',
     targetsCount: 0,
+    live: [], // ids of the platforms in this stream
+    trouble: {}, // id -> time of the last connection problem
     ffmpegAvailable: false,
     lastError: null
   },
@@ -367,7 +386,12 @@ const withTimeout = (promise, ms, message) => {
   return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); })]).finally(() => clearTimeout(timer));
 };
 const obsCall = obs.call.bind(obs);
-obs.call = (name, data) => withTimeout(obsCall(name, data), 15000, `OBS did not answer (${name})`); // one lost answer must not freeze the app
+obs.call = async (name, data) => { // one lost answer must not freeze the app
+  try { return await withTimeout(obsCall(name, data), 15000, `OBS did not answer (${name})`); } catch (err) {
+    if (/did not answer/.test(err?.message) && state.obs.connected && engine.kind === 'portable' && !busyInObs()) obsProc?.kill(); // frozen: a new engine starts by itself
+    throw err;
+  }
+};
 let obsPollTimer = null;
 
 function isValidRtmpUrl(u) {
@@ -378,12 +402,13 @@ function isValidStreamKey(k) {
   return /^[^\s|[\]'\\]+$/.test(String(k || '').trim());
 }
 
-function redactSecrets(text) {
+function redactSecrets(text, extra = []) {
   let out = String(text || '');
   const secrets = [
     config.obsPassword,
     config.ai?.apiKey,
     engine.password,
+    ...extra,
     ...(config.destinations || []).map((d) => d.key)
   ].filter((s) => s && String(s).length >= 4);
   for (const s of secrets) {
@@ -416,9 +441,10 @@ function maskDestinations(dests) {
     platform: d.platform,
     server: d.server,
     enabled: Boolean(d.enabled),
+    vertical: Boolean(d.vertical),
     hasKey: Boolean(d.key),
     keyUnreadable: Boolean(d.keyEnc && !d.key),
-    keyMasked: d.key ? `***${String(d.key).slice(-4)}` : ''
+    keyMasked: d.key ? `***${d.key.length > 8 ? d.key.slice(-4) : ''}` : ''
   }));
 }
 
@@ -493,6 +519,7 @@ function pushAlert({ type = 'alert', platform = 'stream', user = 'Viewer', detai
   return entry;
 }
 
+let testingWidgets = false;
 const pollVoters = new Set();
 function pushMessage({ platform = 'system', user = 'Viewer', text = '', isAI = false, persona = null }) {
   const cleanText = String(text || '').trim();
@@ -526,13 +553,15 @@ async function fetchAudioInputs() {
   const { inputs } = await obs.call('GetInputList');
   const rows = await Promise.all((inputs || []).map(async (inp) => {
     try {
-      const [vol, mute] = await Promise.all([
+      const [active, vol, mute] = await Promise.all([
+        obs.call('GetSourceActive', { sourceName: inp.inputName }),
         obs.call('GetInputVolume', { inputName: inp.inputName }),
         obs.call('GetInputMute', { inputName: inp.inputName })
       ]);
       return {
         name: inp.inputName,
         kind: inp.inputKind,
+        heard: Boolean(active.videoActive), // OBS uses this for sound sources too: is it in the scene viewers get?
         muted: Boolean(mute.inputMuted),
         volumeMul: Number(vol.inputVolumeMul ?? 1),
         volumeDb: Number((vol.inputVolumeDb ?? 0).toFixed(1))
@@ -548,7 +577,7 @@ async function fetchAudioInputs() {
 function effectiveTransform(t) {
   if (!t || !t.boundsType || t.boundsType === 'OBS_BOUNDS_NONE') return t;
   if (!t.sourceWidth || !t.sourceHeight) return { ...t, width: t.boundsWidth, height: t.boundsHeight };
-  const s = Math.min(t.boundsWidth / t.sourceWidth, t.boundsHeight / t.sourceHeight);
+  const s = Math.min(t.boundsWidth / t.sourceWidth, t.boundsHeight / t.sourceHeight, t.boundsType === 'OBS_BOUNDS_MAX_ONLY' ? 1 : Infinity);
   const width = t.sourceWidth * s, height = t.sourceHeight * s;
   return { ...t, scaleX: s, scaleY: s, width, height, positionX: t.positionX + (t.boundsWidth - width) / 2, positionY: t.positionY + (t.boundsHeight - height) / 2 };
 }
@@ -560,6 +589,19 @@ function broadcastObs() {
   if (sig === lastObsSent) return;
   lastObsSent = sig;
   broadcast('obs_state', state.obs);
+}
+
+// The camera layout takes its picture from the place where the camera sits in the scene.
+function currentPhoneParts() {
+  const { canvasWidth: W, canvasHeight: H, sources } = state.obs;
+  const t = sources.find((s) => s.enabled && s.kind === 'dshow_input' && s.transform?.width)?.transform;
+  let camera = null;
+  if (t) {
+    const x = Math.max(0, t.positionX / W), y = Math.max(0, t.positionY / H);
+    camera = { x, y, w: Math.min(1, (t.positionX + t.width) / W) - x, h: Math.min(1, (t.positionY + t.height) / H) - y };
+    if (camera.w < 0.02 || camera.h < 0.02) camera = null;
+  }
+  return phoneParts(config.preferences.phoneLayout, W, H, camera);
 }
 
 async function readObsState() {
@@ -589,6 +631,7 @@ async function readObsState() {
         sceneItemId: item.sceneItemId,
         sceneItemIndex: item.sceneItemIndex,
         sourceName: item.sourceName,
+        kind: item.inputKind || null,
         enabled: Boolean(item.sceneItemEnabled),
         locked: Boolean(item.sceneItemLocked),
         transform: effectiveTransform(item.sceneItemTransform) || null
@@ -604,11 +647,13 @@ async function readObsState() {
       virtualCam: Boolean(vc.outputActive),
       replayActive: Boolean(rb.outputActive),
       studioMode: Boolean(sm.studioModeEnabled),
+      nextScene: sm.studioModeEnabled ? (await obs.call('GetCurrentPreviewScene').catch(() => ({}))).sceneName || null : null,
       fps: Math.round(stats.activeFps || 0),
       cpuUsage: Number((stats.cpuUsage || 0).toFixed(1)),
       skippedFrames: Number(stats.renderSkippedFrames || 0),
       lastError: null
     });
+    state.obs.phone = currentPhoneParts();
     broadcastObs();
   } catch (err) {
     state.obs.lastError = err?.message || 'OBS poll error';
@@ -632,11 +677,12 @@ obs.on('ConnectionClosed', () => {
   });
   lastStatsSig = '';
   streamOutcome = 'stopped';
+  autoRecording = false;
   if (state.multistream.active) endMultistream(shuttingDown ? null : 'The stream stopped because the OBS engine closed.');
   broadcastObs();
 });
 
-for (const ev of ['CurrentProgramSceneChanged', 'SceneListChanged', 'SceneItemEnableStateChanged', 'SceneItemLockStateChanged', 'SceneItemCreated',
+for (const ev of ['CurrentProgramSceneChanged', 'CurrentPreviewSceneChanged', 'SceneTransitionEnded', 'SceneListChanged', 'SceneCreated', 'SceneRemoved', 'SceneNameChanged', 'SceneItemEnableStateChanged', 'SceneItemLockStateChanged', 'SceneItemCreated',
   'SceneItemRemoved', 'SceneItemListReindexed', 'InputCreated', 'InputRemoved', 'InputNameChanged', 'InputMuteStateChanged', 'InputVolumeChanged',
   'CurrentSceneTransitionChanged', 'StudioModeStateChanged', 'VirtualcamStateChanged', 'ReplayBufferStateChanged']) {
   obs.on(ev, () => { refreshObsState(); });
@@ -650,7 +696,7 @@ obs.on('StreamStateChanged', async ({ outputState }) => {
   if (st === 'STARTED') {
     streamOutcome = 'started';
     if (config.preferences.autoRecordOnLive && !state.obs.recording) {
-      try { await obs.call('StartRecord'); autoRecording = true; } catch (err) { notify('err', `Automatic recording did not start: ${err.message}`); }
+      try { await obs.call('StartRecord'); autoRecording = true; await reallyStarted('GetRecordStatus', 'Recording'); } catch (err) { notify('err', `Automatic recording did not start: ${err.message}`); }
     }
   } else if (st === 'RECONNECTING') notify('warn', 'Connection to the platform dropped. Reconnecting...');
   else if (st === 'RECONNECTED') notify('ok', 'Reconnected. You are live again.');
@@ -727,6 +773,8 @@ async function connectObs({ url, password }) {
   if (state.obs.connected) return true;
   try {
     await withTimeout(obs.connect(url, password || undefined, { eventSubscriptions: (1 << 16) | 2047 }), 5000, 'OBS did not answer');
+    // The window part of OBS is still starting when it accepts connections. A request in that moment can freeze it for good.
+    if (engine.kind === 'portable' && Date.now() - (launches.at(-1) || 0) < 40000) await sleep(2000);
     // OBS accepts connections a moment before its scenes are loaded and answers "not ready" until then.
     for (let i = 0; ; i += 1) {
       try { await obs.call('GetSceneList'); break; } catch (err) { if (i >= 60 || !/not ready/i.test(err?.message)) throw err; }
@@ -839,7 +887,7 @@ async function bootEngine({ force = false, install = false }) {
     }
     const port = (await isPortFree(OBS_PORT)) ? OBS_PORT : await freePort();
     await encodersReady;
-    engine = { kind: 'portable', ...preparePortableObs(PORTABLE_CFG, { port, output: config.output, encoder: config.output?.encoder || bestEncoder }) };
+    engine = { kind: 'portable', ...preparePortableObs(PORTABLE_CFG, { port, output: config.output, encoder: config.output?.encoder || bestEncoder, platformKeys: ['hub', ...config.destinations.map((d) => d.key)] }) };
     launches.push(Date.now());
   } else if (!portable) {
     engine = { kind: 'system', ...prepareSystemObs(SYSTEM_CFG), encoder: null };
@@ -869,6 +917,7 @@ async function bootEngine({ force = false, install = false }) {
     await sleep(400);
     if (await connectObs(engine)) return;
   }
+  if (portable && !shuttingDown) obsProc?.kill(); // never answered, so the next try gets a new engine
 }
 
 // Ends stream, recording and replay first, then asks OBS to close normally, so files are finished and settings are saved.
@@ -904,7 +953,10 @@ async function restartEngine() {
   } finally { restarting = false; }
 }
 
+const BUSY = 'End the stream and the recording first.';
+const busyInObs = () => goingLive || state.obs.streaming || state.obs.recording;
 async function launchObsBackend() {
+  if (busyInObs()) throw httpError(409, BUSY);
   manualDisconnect = false;
   if (state.obs.connected && engine.kind === 'portable') await restartEngine();
   else if (!state.obs.connected) {
@@ -936,20 +988,45 @@ function cleanOutput(b) {
   };
 }
 
+// OBS says yes to a start and can still fail right after (for example when a game uses all video memory), so look whether it really runs.
+async function reallyStarted(statusRequest, what) {
+  for (let i = 0; i < 40; i += 1) {
+    if ((await obs.call(statusRequest)).outputActive) return;
+    await sleep(100);
+  }
+  throw httpError(502, `${what} did not start. The graphics card may be out of memory. Close a game or another heavy program, then try again.`);
+}
+
+// Layers that fill the whole canvas now, so they can fill the new one too.
+async function fullLayers() {
+  const { baseWidth: w, baseHeight: h } = await obs.call('GetVideoSettings');
+  const { scenes } = await obs.call('GetSceneList');
+  const all = await Promise.all(scenes.map(async ({ sceneName }) => (await obs.call('GetSceneItemList', { sceneName })).sceneItems
+    .filter(({ sceneItemTransform: t }) => t.boundsType !== 'OBS_BOUNDS_NONE' && Math.abs(t.boundsWidth - w) < 2 && Math.abs(t.boundsHeight - h) < 2)
+    .map(({ sceneItemId }) => ({ sceneName, sceneItemId }))));
+  return all.flat();
+}
+
 async function setOutput(settings) {
-  if (state.obs.streaming || state.obs.recording) throw httpError(400, 'Stop streaming and recording before changing video settings.');
+  if (goingLive || state.obs.streaming || state.obs.recording) throw httpError(400, 'Stop streaming and recording before changing video settings.');
   const next = cleanOutput(settings);
+  const replay = state.obs.connected && state.obs.replayActive;
   if (state.obs.connected) {
+    if (state.obs.virtualCam) throw httpError(400, 'Turn off the virtual camera before changing video settings.');
+    if (replay) { await obs.call('StopReplayBuffer'); await sleep(700); }
+    const refit = await fullLayers();
     await obs.call('SetVideoSettings', { baseWidth: next.baseWidth, baseHeight: next.baseHeight, outputWidth: next.outputWidth, outputHeight: next.outputHeight, fpsNumerator: next.fps, fpsDenominator: 1 });
     const set = (parameterName, parameterValue) => obs.call('SetProfileParameter', { parameterCategory: 'SimpleOutput', parameterName, parameterValue });
     await set('VBitrate', String(next.bitrateKbps));
     await set('StreamEncoder', OBS_ENCODERS[next.encoder]);
+    for (const l of refit) await obs.call('SetSceneItemTransform', { ...l, sceneItemTransform: fitBox(0, 0, next.baseWidth, next.baseHeight) }).catch(() => {});
   }
   config.output = next;
   saveConfig(config);
   // OBS only picks up another encoder when it starts.
   if (state.obs.connected && engine.kind === 'portable' && engine.encoder !== OBS_ENCODERS[next.encoder]) await restartEngine();
-  else await refreshObsState();
+  else if (replay) await obs.call('StartReplayBuffer').then(() => reallyStarted('GetReplayBufferStatus', 'Replay')).catch((err) => notify('err', err.message));
+  await refreshObsState();
   return next;
 }
 
@@ -963,14 +1040,37 @@ async function useStreamService(server, key) {
   await obs.call('SetStreamServiceSettings', { streamServiceType: 'rtmp_custom', streamServiceSettings: { server, key } });
 }
 
-async function startObsStream() {
+// One start at a time for every way to go live. Pressing Stop meanwhile raises liveRun, and then check() ends the start.
+let goingLive = false, liveRun = 0, obsStarting = false;
+async function goLive(start) {
+  if (state.obs.streaming) await refreshObsState(); // the last stream may have just ended
+  if (goingLive || standaloneProc || state.multistream.active || state.obs.streaming) throw httpError(409, 'You are already live or going live.');
+  goingLive = true;
+  const run = ++liveRun;
+  try {
+    return await start(() => { if (run !== liveRun) throw httpError(409, 'The stream was stopped while it was starting.'); });
+  } catch (err) {
+    stopRequested = true;
+    const relay = relayProc;
+    relayProc = null;
+    if (relay) stopFfmpeg(relay);
+    // OBS refuses a stop while it is still connecting, so ask until it has really stopped.
+    for (let i = 0; i < 100 && obsStarting && streamOutcome !== 'stopped' && state.obs.connected; i += 1) { await obs.call('StopStream').catch(() => {}); await sleep(250); }
+    await endMultistream(null);
+    await refreshObsState();
+    throw err;
+  } finally { goingLive = false; obsStarting = false; }
+}
+
+async function startObsStream(check) {
+  check();
   streamOutcome = null;
   stopRequested = false;
+  obsStarting = true;
   await obs.call('StartStream');
-  for (let i = 0; i < 80 && !streamOutcome; i += 1) await sleep(250);
+  for (let i = 0; i < 200 && !streamOutcome; i += 1) { check(); await sleep(100); }
+  check();
   if (streamOutcome === 'started') return;
-  stopRequested = true;
-  obs.call('StopStream').catch(() => {});
   throw httpError(502, 'The stream could not connect. Check the server address, stream key and your internet connection.');
 }
 
@@ -979,7 +1079,7 @@ async function endMultistream(reason) {
   relayProc = null;
   if (relay) stopFfmpeg(relay);
   const wasActive = state.multistream.active;
-  Object.assign(state.multistream, { active: false, mode: 'idle', targetsCount: 0, lastError: reason || state.multistream.lastError });
+  Object.assign(state.multistream, { active: false, mode: 'idle', targetsCount: 0, live: [], trouble: {}, lastError: reason || state.multistream.lastError });
   if (wasActive) broadcast('multistream_state', state.multistream);
   if (wasActive && reason) notify('err', reason);
   if (savedService && state.obs.connected) {
@@ -993,6 +1093,61 @@ async function endMultistream(reason) {
 const teeOutput = (dests) => ['-f', 'tee', '-use_fifo', '1', '-fifo_options', 'queue_size=600:drop_pkts_on_overflow=1:attempt_recovery=1:recover_any_error=1:recovery_wait_time=3:restart_with_keyframe=1',
   dests.map((d) => `[f=flv:flvflags=no_duration_filesize:onfail=ignore]${d.server.replace(/\/$/, '')}/${d.key}`).join('|')];
 
+const ENCODER_FLAGS = {
+  h264_nvenc: ['-preset', 'p4', '-tune', 'll', '-rc', 'cbr'],
+  h264_amf: ['-quality', 'speed', '-rc', 'cbr'],
+  h264_qsv: ['-preset', 'veryfast'],
+  libx264: ['-preset', 'veryfast', '-tune', 'zerolatency']
+};
+const videoEncoder = (encoder, kbps, fps) => ['-c:v', encoder, ...ENCODER_FLAGS[encoder], '-b:v', `${kbps}k`, '-maxrate', `${kbps}k`, '-bufsize', `${kbps * 2}k`, '-g', String(fps * 2)];
+const PHONE_KBPS = 4000;
+
+// Wide platforms get the stream as it is. Phone platforms get a 9:16 picture made from it, encoded once for all of them.
+function relayOutputs(dests, fps) {
+  const wide = dests.filter((d) => !d.vertical), phone = dests.filter((d) => d.vertical);
+  return [
+    ...(phone.length ? ['-filter_complex', phoneFilter(currentPhoneParts())] : []),
+    ...(wide.length ? ['-map', '0', '-c', 'copy', '-flags', '+global_header', ...teeOutput(wide)] : []),
+    ...(phone.length ? ['-map', '[phone]', '-map', '0:a', ...videoEncoder(availableEncoders.includes(config.output?.encoder) ? config.output.encoder : bestEncoder, PHONE_KBPS, fps), '-c:a', 'copy', '-flags', '+global_header', ...teeOutput(phone)] : [])
+  ];
+}
+
+// A platform counts as in trouble for 30 seconds after its last connection error. FFmpeg does not say when it is back.
+// FFmpeg needs about 5 seconds to report an address that does not answer. When nobody connected at the start, the stream ends with an error.
+let troubleTimer = null, liveSince = 0;
+function endIfNobodyConnects() {
+  const { live, trouble } = state.multistream;
+  if (!live.length || Date.now() - liveSince > 20000 || !live.every((id) => id in trouble)) return;
+  if (standaloneProc) endStandalone(NO_CONNECT);
+  else failLive(NO_CONNECT);
+}
+function failLive(reason) { // OBS first, because its stream settings cannot be put back while it still sends
+  state.multistream.lastError = reason;
+  notify('err', reason);
+  stopObsStream().catch((err) => console.error(err.message));
+}
+function endStandalone(reason) {
+  const proc = standaloneProc;
+  standaloneProc = null;
+  if (proc) stopFfmpeg(proc);
+  Object.assign(state.standalone, { active: false, targetsCount: 0, startedAt: 0, lastError: reason });
+  Object.assign(state.multistream, { live: [], trouble: {} });
+  broadcast('standalone_state', state.standalone);
+  broadcast('multistream_state', state.multistream);
+  if (reason) notify('err', reason);
+}
+function markTrouble(id) {
+  state.multistream.trouble[id] = Date.now();
+  broadcast('multistream_state', state.multistream);
+  setImmediate(endIfNobodyConnects);
+  troubleTimer ??= setInterval(() => {
+    const t = state.multistream.trouble, old = Object.keys(t).filter((k) => Date.now() - t[k] > 30000);
+    for (const k of old) delete t[k];
+    if (old.length) broadcast('multistream_state', state.multistream);
+    if (!Object.keys(t).length) { clearInterval(troubleTimer); troubleTimer = null; }
+  }, 3000);
+}
+
 function runFfmpeg(args, dests, onExit) {
   const proc = spawn(FFMPEG, ['-hide_banner', '-loglevel', 'warning', '-y', ...args], { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true });
   proc.tail = '';
@@ -1001,13 +1156,15 @@ function runFfmpeg(args, dests, onExit) {
   proc.stdin.on('error', () => {});
   proc.stderr.on('data', (chunk) => {
     const raw = chunk.toString();
-    proc.tail = redactSecrets(proc.tail + raw).slice(-1500);
+    proc.tail = redactSecrets(proc.tail + raw, dests.map((d) => d.key)).slice(-1500);
     for (const line of raw.split(/\r?\n/)) {
       if (!/error|failed|refused|timed out/i.test(line)) continue;
-      const d = dests.find((x) => line.includes(x.key) || line.includes(x.server));
-      if (d && Date.now() - (warned.get(d.id) || 0) > 30000) {
+      const d = dests.find((x) => line.includes(`/${x.key}`)) || dests.find((x) => line.includes(x.server.replace(/^\w+:\/\//, '').split('/')[0]));
+      if (!d || proc.done || proc.stopping) continue;
+      markTrouble(d.id);
+      if (Date.now() - (warned.get(d.id) || 0) > 30000) {
         warned.set(d.id, Date.now());
-        notify('warn', `${d.name}: connection problem. Trying again; your other platforms keep going.`);
+        notify('warn', `${d.name}: connection problem. Trying again${allInTrouble(dests) ? '. No platform is receiving your stream right now.' : '; your other platforms keep going.'}`);
       }
     }
   });
@@ -1021,53 +1178,53 @@ function runFfmpeg(args, dests, onExit) {
   proc.on('close', () => finish());
   return proc;
 }
+const allInTrouble = (dests) => dests.every((d) => d.id in state.multistream.trouble);
 function stopFfmpeg(proc) {
+  proc.stopping = true;
   try { proc.stdin.write('q'); } catch {} // lets FFmpeg say goodbye to the platforms
   setTimeout(() => { if (!proc.done) proc.kill(); }, 2500).unref();
 }
 const lastLine = (proc) => proc.tail.trim().split(/\r?\n/).pop().slice(-220) || 'no details given';
 
-let goingLive = false;
-async function startMultistream() {
-  if (goingLive || state.multistream.active || state.obs.streaming) throw httpError(409, 'You are already live or going live.');
-  if (state.standalone.active) throw httpError(409, 'The direct GPU stream is running. End it first.');
+const NO_CONNECT = 'The stream could not connect to any platform. Check the server addresses, stream keys and your internet connection.';
+const startMultistream = () => goLive(async (check) => {
   const active = config.destinations.filter((d) => d.enabled && d.server && d.key);
   if (!active.length) throw httpError(400, 'Add and enable at least one destination first.');
   if (!state.obs.connected) throw httpError(400, 'The OBS engine is not running yet.');
-  if (active.length > 1 && !(await hasFfmpeg())) throw httpError(400, 'Streaming to several platforms at once needs FFmpeg, which was not found on this PC.');
-  goingLive = true;
+  const direct = active.length === 1 && !active[0].vertical; // one wide platform needs no sender in between
+  if (!direct && !(await hasFfmpeg())) throw httpError(400, 'Streaming to several platforms or to a phone format needs FFmpeg, which was not found on this PC.');
+  check();
   state.multistream.lastError = null;
-  try {
-    if (active.length === 1) await useStreamService(active[0].server, active[0].key);
-    else {
-      const port = (await isPortFree(1935)) ? 1935 : await freePort();
-      const relayUrl = `rtmp://127.0.0.1:${port}/live`;
-      const relay = runFfmpeg(['-rw_timeout', '15000000', '-listen', '1', '-i', `${relayUrl}/hub`, '-map', '0', '-c', 'copy', '-flags', '+global_header', ...teeOutput(active)], active, (p) => {
-        if (relayProc !== p) return;
-        relayProc = null;
-        stopRequested = true;
-        obs.call('StopStream').catch(() => {});
-        endMultistream(`The multistream sender stopped: ${lastLine(p)}`);
-      });
-      relayProc = relay;
-      await sleep(700);
-      if (relay.done) throw httpError(500, `The multistream sender could not start: ${lastLine(relay)}`);
-      await useStreamService(relayUrl, 'hub');
-    }
-    await startObsStream();
-    Object.assign(state.multistream, { active: true, mode: active.length === 1 ? 'direct-obs' : 'ffmpeg-copy-tee', targetsCount: active.length });
-    await refreshObsState();
-    await refreshObsStats();
-    broadcast('multistream_state', state.multistream);
-    return state.multistream;
-  } catch (err) {
-    await endMultistream(null);
-    throw err;
-  } finally { goingLive = false; }
-}
+  if (direct) await useStreamService(active[0].server, active[0].key);
+  else {
+    const { fpsNumerator, fpsDenominator } = await obs.call('GetVideoSettings');
+    const port = (await isPortFree(1935)) ? 1935 : await freePort();
+    const relayUrl = `rtmp://127.0.0.1:${port}/live`;
+    const relay = runFfmpeg(['-rw_timeout', '15000000', '-listen', '1', '-i', `${relayUrl}/hub`, ...relayOutputs(active, Math.round(fpsNumerator / fpsDenominator))], active, (p) => {
+      if (relayProc !== p) return;
+      relayProc = null;
+      if (!goingLive) failLive(`The multistream sender stopped: ${lastLine(p)}`); // while starting, the start itself reports it
+    });
+    relayProc = relay;
+    await sleep(700);
+    check();
+    if (relay.done) throw httpError(500, `The multistream sender could not start: ${lastLine(relay)}`);
+    await useStreamService(relayUrl, 'hub');
+  }
+  await startObsStream(check);
+  if (allInTrouble(active)) throw httpError(502, NO_CONNECT);
+  liveSince = Date.now();
+  Object.assign(state.multistream, { active: true, mode: direct ? 'direct-obs' : 'ffmpeg-relay', targetsCount: active.length, live: active.map((d) => d.id) });
+  await refreshObsState();
+  await refreshObsStats();
+  broadcast('multistream_state', state.multistream);
+  return state.multistream;
+});
 
 async function stopObsStream() {
+  liveRun += 1;
   stopRequested = true;
+  for (let i = 0; i < 300 && goingLive; i += 1) await sleep(100); // a start that is being cancelled cleans up after itself
   if (state.obs.connected) {
     try { await obs.call('StopStream'); } catch {}
     for (let i = 0; i < 40 && streamOutcome === 'started'; i += 1) await sleep(200);
@@ -1121,7 +1278,9 @@ async function addSource(body) {
   if (kind === 'webcam') { // a camera starts small in the corner, not over the whole game
     const w = Math.round(cw / 4), h = Math.round((w * 9) / 16), gap = Math.round(cw / 60);
     await obs.call('SetSceneItemTransform', { sceneName, sceneItemId, sceneItemTransform: fitBox(cw - w - gap, ch - h - gap, w, h) });
-  } else if (['game', 'window', 'display', 'browser'].includes(kind)) {
+  } else if (kind === 'image') { // a logo keeps its size, a big picture is made to fit
+    await obs.call('SetSceneItemTransform', { sceneName, sceneItemId, sceneItemTransform: { ...fitBox(0, 0, cw, ch), boundsType: 'OBS_BOUNDS_MAX_ONLY' } });
+  } else if (['game', 'window', 'display', 'browser', 'web', 'media'].includes(kind)) {
     await obs.call('SetSceneItemTransform', { sceneName, sceneItemId, sceneItemTransform: fitBox(0, 0, cw, ch) });
   }
   // Keep the chat overlay in front of whatever was just added.
@@ -1129,6 +1288,47 @@ async function addSource(body) {
   const overlay = sceneItems.find((i) => /^LiveGoblin.*Overlay/.test(i.sourceName));
   if (overlay && overlay.sceneItemIndex !== sceneItems.length - 1) await obs.call('SetSceneItemIndex', { sceneName, sceneItemId: overlay.sceneItemId, sceneItemIndex: sceneItems.length - 1 });
   await refreshObsState();
+  return inputName;
+}
+
+// ---------- Edit a source ----------
+const obsColor = (hex) => (0xff000000 + parseInt(hex.slice(5, 7) + hex.slice(3, 5) + hex.slice(1, 3), 16)) >>> 0; // OBS stores colours as ABGR
+const hexColor = (n) => `#${[n & 255, (n >>> 8) & 255, (n >>> 16) & 255].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+async function sourceFields(inputName) {
+  const { inputSettings: s, inputKind } = await obs.call('GetInputSettings', { inputName });
+  if (/^text_gdiplus/.test(inputKind)) return { text: s.text || '', color: hexColor(s.color ?? 0xffffffff) };
+  if (/^color_source/.test(inputKind)) return { color: hexColor(s.color ?? 0xffd1d1d1) };
+  if (inputKind === 'browser_source') return { url: s.url || '' };
+  if (inputKind === 'ffmpeg_source') return { looping: Boolean(s.looping) };
+  return {};
+}
+async function editSource(body) {
+  const inputName = String(body.sourceName || '');
+  const fields = await sourceFields(inputName), next = {};
+  if ('text' in fields && body.text !== undefined) next.text = String(body.text).slice(0, 2000);
+  if ('color' in fields && /^#[0-9a-f]{6}$/i.test(String(body.color))) next.color = obsColor(String(body.color));
+  if ('looping' in fields && body.looping !== undefined) next.looping = Boolean(body.looping);
+  if ('url' in fields && body.url !== undefined) {
+    const u = String(body.url).trim();
+    if (!/^https?:\/\/[^\s]+$/i.test(u)) throw httpError(400, 'The web address must start with http:// or https://');
+    next.url = u;
+  }
+  if (Object.keys(next).length) await obs.call('SetInputSettings', { inputName, inputSettings: next });
+  const newName = String(body.newName ?? inputName).trim().slice(0, 80);
+  if (newName && newName !== inputName) await obs.call('SetInputName', { inputName, newInputName: newName }).catch((err) => { throw httpError(400, /already/i.test(err.message) ? 'That name is already used.' : err.message); });
+  await refreshObsState();
+}
+
+// Pictures and videos are copied into the app's own folder, so a source keeps working when the original file moves.
+async function saveMedia(req, name) {
+  const ext = path.extname(name).toLowerCase();
+  const kind = Object.keys(MEDIA_TYPES).find((k) => MEDIA_TYPES[k].includes(ext));
+  if (!kind) throw httpError(400, `This file type is not supported. Use ${Object.values(MEDIA_TYPES).flat().join(' ')}`);
+  const label = path.basename(name, path.extname(name)).replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 60) || kind;
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+  const file = path.join(MEDIA_DIR, `${Date.now().toString(36)}-${label}${ext}`);
+  try { await pipeline(req, fs.createWriteStream(file)); } catch (err) { fs.rm(file, { force: true }, () => {}); throw httpError(500, `The file could not be saved: ${err.message}`); }
+  return { kind, label, file };
 }
 
 async function transformSource(body) {
@@ -1156,33 +1356,51 @@ async function transformSource(body) {
   await refreshObsState();
 }
 
+const STARTER_SCENES = { 'Starting Soon': 'Starting soon', 'Live Scene': null, 'Be Right Back': 'Be right back', 'Ending Soon': 'Thanks for watching' };
+// Only fills scenes that it makes itself, so pressing the button again never changes your work.
+// OBS answers before the scene is really gone (a fade can still show it), so wait until its list agrees.
+async function removeScene(sceneName) {
+  await obs.call('RemoveScene', { sceneName });
+  for (let i = 0; i < 30 && (await obs.call('GetSceneList')).scenes.some((s) => s.sceneName === sceneName); i += 1) await sleep(100);
+}
+
 async function createStarterScenes() {
-  const starterNames = ['Starting Soon', 'Live Scene', 'Be Right Back', 'Ending Soon'];
-  for (const name of starterNames) {
-    try {
-      await obs.call('CreateScene', { sceneName: name });
-    } catch {
-      // Scene already exists; continue.
-    }
-  }
   const vid = await obs.call('GetVideoSettings');
   if (!config.output && vid.outputHeight === 720 && vid.fpsNumerator / Math.max(1, vid.fpsDenominator) <= 30) {
     await setOutput({ outputWidth: 1920, outputHeight: 1080, fps: 60 });
   }
-  try {
-    await obs.call('CreateInput', {
-      sceneName: 'Live Scene',
-      inputName: 'LiveGoblin Overlay',
-      inputKind: 'browser_source',
-      inputSettings: { url: `http://127.0.0.1:${PORT}/overlay?layout=16x9`, width: 1920, height: 1080 },
-      sceneItemEnabled: true
-    });
-  } catch {
-    // Input may already exist.
+  const { baseWidth: cw, baseHeight: ch } = await obs.call('GetVideoSettings');
+  const have = new Set((await obs.call('GetSceneList')).scenes.map((s) => s.sceneName));
+  const skipped = [];
+  const overlay = async (sceneName) => {
+    const { inputs } = await obs.call('GetInputList');
+    if (!inputs.some((i) => i.inputName === 'LiveGoblin Overlay')) return addSource({ kind: 'browser', sceneName, sourceName: 'LiveGoblin Overlay' });
+    const { sceneItemId } = await obs.call('CreateSceneItem', { sceneName, sourceName: 'LiveGoblin Overlay' });
+    await obs.call('SetSceneItemTransform', { sceneName, sceneItemId, sceneItemTransform: fitBox(0, 0, cw, ch) });
+  };
+  for (const [sceneName, words] of Object.entries(STARTER_SCENES)) {
+    if (have.has(sceneName)) continue;
+    await obs.call('CreateScene', { sceneName });
+    if (words) {
+      const add = async (inputName, inputKind, inputSettings, box) => {
+        const { sceneItemId } = await obs.call('CreateInput', { sceneName, inputName, inputKind, inputSettings, sceneItemEnabled: true });
+        await obs.call('SetSceneItemTransform', { sceneName, sceneItemId, sceneItemTransform: box });
+      };
+      try {
+        await add(`${sceneName} background`, 'color_source_v3', { color: obsColor('#0b0f17'), width: cw, height: ch }, fitBox(0, 0, cw, ch));
+        await add(`${sceneName} text`, 'text_gdiplus_v3', { ...SOURCE_KINDS.text.settings, text: words }, fitBox(cw * 0.1, ch * 0.38, cw * 0.8, ch * 0.14));
+      } catch (err) { console.error(`Starter scene ${sceneName}:`, err.message); } // the names are taken by sources of an older version
+    } else {
+      for (const [kind, sourceName] of [['display', 'My Screen'], ['desktop', 'PC Sound'], ['mic', 'Microphone']]) {
+        try { await addSource({ kind, sceneName, sourceName }); } catch { skipped.push(sourceName); }
+      }
+    }
+    await overlay(sceneName);
   }
   await obs.call('SetCurrentProgramScene', { sceneName: 'Live Scene' });
+  if (have.has('Scene') && !(await obs.call('GetSceneItemList', { sceneName: 'Scene' })).sceneItems.length) await removeScene('Scene'); // the empty one OBS starts with
   await refreshObsState();
-  return state.obs;
+  return { ...state.obs, skipped };
 }
 
 function buildContextPrompt(customPrompt) {
@@ -1427,7 +1645,7 @@ function serveFile(res, filePath) {
 }
 
 // Monitors and open windows. Aware of each screen's own scaling, so a 4K screen at 150% is reported as 4K and matches what OBS sees.
-const WINDOWS_PS = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -Name D -Namespace W -MemberDefinition '[DllImport(\"user32.dll\")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);'; [void][W.D]::SetThreadDpiAwarenessContext([IntPtr](-4)); Add-Type -AssemblyName System.Windows.Forms; $m = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { @{ name=$_.DeviceName; x=$_.Bounds.X; y=$_.Bounds.Y; width=$_.Bounds.Width; height=$_.Bounds.Height; primary=$_.Primary } }); $w = @(Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.Trim().Length -gt 0 } | Select-Object -First 25 | ForEach-Object { @{ process=$_.ProcessName; title=$_.MainWindowTitle } }); @{ monitors=$m; windows=$w } | ConvertTo-Json -Compress";
+const WINDOWS_PS = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Add-Type -Name D -Namespace W -MemberDefinition '[DllImport(\"user32.dll\")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);'; [void][W.D]::SetThreadDpiAwarenessContext([IntPtr](-4)); Add-Type -AssemblyName System.Windows.Forms; $m = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { @{ name=$_.DeviceName; x=$_.Bounds.X; y=$_.Bounds.Y; width=$_.Bounds.Width; height=$_.Bounds.Height; primary=$_.Primary } }); $w = @(Get-Process | Where-Object { $_.ProcessName -ne 'TextInputHost' -and $_.MainWindowTitle -and $_.MainWindowTitle.Trim().Length -gt 0 } | Select-Object -First 25 | ForEach-Object { @{ process=$_.ProcessName; title=$_.MainWindowTitle } }); @{ monitors=$m; windows=$w } | ConvertTo-Json -Compress";
 let winInfo = { ts: 0, promise: null };
 function windowsInfo(force = false) {
   if (!force && winInfo.promise && Date.now() - winInfo.ts < 15000) return winInfo.promise;
@@ -1477,9 +1695,11 @@ const LOCAL_HOSTS = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const originAllowed = (o) => LOCAL_HOSTS.has(String(o).replace(/^http:\/\//, ''));
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`);
+  let url;
+  try { url = new URL(req.url || '/', `http://127.0.0.1:${PORT}`); } catch { return sendJson(res, 400, { error: 'Bad address' }); }
   if (!LOCAL_HOSTS.has(req.headers.host)) return sendJson(res, 403, { error: 'Forbidden host' });
   if (req.headers.origin && !originAllowed(req.headers.origin)) return sendJson(res, 403, { error: 'Forbidden cross-origin request' });
+  if (req.headers['sec-fetch-site'] === 'cross-site' && url.pathname.startsWith('/api/')) return sendJson(res, 403, { error: 'Forbidden cross-site request' }); // image tags on other websites send no Origin
   try {
     if (req.method === 'GET' && url.pathname === '/') return serveFile(res, path.join(PUBLIC_DIR, 'index.html'));
     if (req.method === 'GET' && url.pathname === '/styles.css') return serveFile(res, path.join(PUBLIC_DIR, 'styles.css'));
@@ -1635,6 +1855,7 @@ const server = http.createServer(async (req, res) => {
         platform,
         server: serverUrl,
         key,
+        vertical: Boolean(body.vertical),
         enabled: body.enabled !== false
       };
       const idx = config.destinations.findIndex((d) => d.id === dest.id);
@@ -1649,7 +1870,8 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const dest = config.destinations.find((d) => d.id === body.id);
       if (!dest) return sendJson(res, 404, { error: 'Destination not found' });
-      dest.enabled = !dest.enabled;
+      if (body.vertical !== undefined) dest.vertical = Boolean(body.vertical);
+      else dest.enabled = !dest.enabled;
       saveConfig(config);
       const masked = maskDestinations(config.destinations);
       broadcast('destinations', masked);
@@ -1712,9 +1934,9 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const active = config.destinations.filter((d) => d.enabled && isValidRtmpUrl(d.server) && isValidStreamKey(d.key));
       if (active.length === 0) return sendJson(res, 400, { error: 'Add and enable at least one destination first.' });
-      if (state.multistream.active || state.obs.streaming) return sendJson(res, 409, { error: 'You are already live through OBS. End that stream first.' });
-      if (standaloneProc) return sendJson(res, 409, { error: 'The direct GPU stream is already running.' });
-      if (!(await hasFfmpeg())) return sendJson(res, 400, { error: 'Direct GPU streaming needs FFmpeg, which was not found on this PC.' });
+      if (active.some((d) => d.vertical)) return sendJson(res, 400, { error: 'The phone 9:16 format needs the studio engine. Pick it under Multistream > Streaming Engine, or set the platform to Wide.' });
+      return sendJson(res, 200, await goLive(async (check) => {
+      if (!(await hasFfmpeg())) throw httpError(400, 'Direct GPU streaming needs FFmpeg, which was not found on this PC.');
       const saved = config.output;
       const resStr = /^\d{3,4}x\d{3,4}$/.test(String(body.resolution || '')) ? String(body.resolution) : saved ? `${saved.outputWidth}x${saved.outputHeight}` : '1920x1080';
       const [w, h] = resStr.split('x').map(Number);
@@ -1727,45 +1949,36 @@ const server = http.createServer(async (req, res) => {
       const filterGraph = nativeMatch
         ? `ddagrab=framerate=${fps}:draw_mouse=1[v]`
         : `ddagrab=framerate=${fps}:draw_mouse=1,hwdownload,format=bgra,scale=${w}:${h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${w}:${h}:-1:-1,format=yuv420p[v]`;
-      const encFlags = {
-        h264_nvenc: ['-preset', 'p4', '-tune', 'll', '-rc', 'cbr'],
-        h264_amf: ['-quality', 'speed', '-rc', 'cbr'],
-        h264_qsv: ['-preset', 'veryfast'],
-        libx264: ['-preset', 'veryfast', '-tune', 'zerolatency']
-      }[encoder];
-      if (standaloneProc) return sendJson(res, 409, { error: 'The direct GPU stream is already running.' });
+      check();
       const proc = runFfmpeg([
         ...(audioDevice ? ['-f', 'dshow', '-i', `audio=${audioDevice}`] : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=48000']),
         '-filter_complex', filterGraph,
         '-map', '[v]', '-map', '0:a',
-        '-c:v', encoder, ...encFlags,
-        '-b:v', `${bitrateKbps}k`, '-maxrate', `${bitrateKbps}k`, '-bufsize', `${bitrateKbps * 2}k`,
-        '-g', String(fps * 2),
+        ...videoEncoder(encoder, bitrateKbps, fps),
         '-c:a', 'aac', '-b:a', '160k', '-ar', '48000',
         '-flags', '+global_header',
         ...teeOutput(active)
       ], active, (p) => {
         if (standaloneProc !== p) return; // stopped on purpose, or replaced by a newer stream
         standaloneProc = null;
-        const wasLive = state.standalone.active;
-        Object.assign(state.standalone, { active: false, targetsCount: 0, startedAt: 0, lastError: lastLine(p) });
-        broadcast('standalone_state', state.standalone);
-        if (wasLive) notify('err', `The direct GPU stream stopped: ${lastLine(p)}`);
+        endStandalone(state.standalone.active ? `The direct GPU stream stopped: ${lastLine(p)}` : null);
       });
       standaloneProc = proc;
-      for (let i = 0; i < 10 && !proc.done; i += 1) await sleep(200); // a wrong device or driver problem shows up right away
-      if (proc.done) return sendJson(res, 500, { error: `The stream could not start: ${lastLine(proc)}` });
-      if (standaloneProc !== proc) return sendJson(res, 409, { error: 'The stream was stopped while it was starting.' });
+      for (let i = 0; i < 10 && !proc.done; i += 1) await sleep(200); // a wrong device, driver or address shows up right away
+      if (proc.done) throw httpError(500, `The stream could not start: ${lastLine(proc)}`);
+      if (allInTrouble(active)) { standaloneProc = null; stopFfmpeg(proc); throw httpError(502, NO_CONNECT); }
+      check();
+      state.multistream.live = active.map((d) => d.id);
+      liveSince = Date.now();
+      broadcast('multistream_state', state.multistream);
       state.standalone = { active: true, targetsCount: active.length, resolution: resStr, fps, encoder, audioDevice, startedAt: Date.now(), lastError: null };
       broadcast('standalone_state', state.standalone);
-      return sendJson(res, 200, state.standalone);
+      return state.standalone;
+      }));
     }
     if (req.method === 'POST' && url.pathname === '/api/standalone/stop') {
-      const proc = standaloneProc;
-      standaloneProc = null;
-      if (proc) stopFfmpeg(proc);
-      Object.assign(state.standalone, { active: false, targetsCount: 0, startedAt: 0 });
-      broadcast('standalone_state', state.standalone);
+      liveRun += 1;
+      endStandalone(null);
       return sendJson(res, 200, state.standalone);
     }
     if (req.method === 'GET' && url.pathname === '/api/system/display') {
@@ -1835,6 +2048,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const target = String(body.url || engine.url || config.obsUrl).trim();
       if (!/^wss?:\/\/[^\s/]+/i.test(target)) return sendJson(res, 400, { error: 'The address must start with ws:// or wss://' });
+      if (busyInObs()) return sendJson(res, 409, { error: BUSY });
       manualDisconnect = false;
       await bootPromise;
       if (!body.url && !body.password && !config.obsManual) { // nothing typed in: use the built-in engine
@@ -1853,6 +2067,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, ok ? 200 : 502, ok ? state.obs : { ...state.obs, error: state.obs.lastError });
     }
     if (req.method === 'POST' && url.pathname === '/api/obs/disconnect') {
+      if (busyInObs()) return sendJson(res, 409, { error: BUSY });
       manualDisconnect = true;
       await obs.disconnect();
       return sendJson(res, 200, state.obs);
@@ -1866,7 +2081,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/obs/scene') {
       const body = await readJsonBody(req);
       if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
-      await obs.call('SetCurrentProgramScene', { sceneName: body.sceneName });
+      await obs.call(state.obs.studioMode ? 'SetCurrentPreviewScene' : 'SetCurrentProgramScene', { sceneName: body.sceneName });
       await refreshObsState();
       return sendJson(res, 200, state.obs);
     }
@@ -1902,8 +2117,57 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/obs/source/add') {
       const body = await readJsonBody(req);
       if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
-      await addSource(body);
+      const sourceName = await addSource(body);
+      return sendJson(res, 200, { ...state.obs, added: sourceName });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/obs/source/file') {
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      const { kind, label, file } = await saveMedia(req, String(url.searchParams.get('name') || ''));
+      const settings = kind === 'image' ? { file } : { local_file: file };
+      return sendJson(res, 200, { added: await addSource({ kind, sourceName: label, settings }) });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/obs/source/fields') {
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      return sendJson(res, 200, await sourceFields(url.searchParams.get('name') || ''));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/obs/source/edit') {
+      const body = await readJsonBody(req);
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      await editSource(body);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && ['/api/obs/scene/rename', '/api/obs/scene/remove'].includes(url.pathname)) {
+      const body = await readJsonBody(req);
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      const sceneName = String(body.sceneName || '');
+      if (url.pathname.endsWith('rename')) {
+        const newSceneName = String(body.newName || '').trim().slice(0, 80);
+        if (!newSceneName) return sendJson(res, 400, { error: 'Scene name required' });
+        if (state.obs.scenes.includes(newSceneName)) return sendJson(res, 400, { error: 'That name is already used.' });
+        await obs.call('SetSceneName', { sceneName, newSceneName });
+      } else {
+        if (state.obs.scenes.length < 2) return sendJson(res, 400, { error: 'You need at least one scene.' });
+        if (sceneName === state.obs.currentScene && state.obs.streaming) return sendJson(res, 400, { error: 'Viewers see this scene now. Switch to another scene first.' });
+        await removeScene(sceneName);
+      }
+      await refreshObsState();
       return sendJson(res, 200, state.obs);
+    }
+    if (url.pathname === '/api/obs/recordings') {
+      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
+      const { recordDirectory } = await obs.call('GetRecordDirectory');
+      if (req.method === 'GET') return sendJson(res, 200, { folder: recordDirectory });
+      const { folder } = await readJsonBody(req);
+      if (folder === undefined) { // open it
+        fs.mkdirSync(recordDirectory, { recursive: true });
+        spawn('explorer.exe', [path.normalize(recordDirectory)], { stdio: 'ignore' }).on('error', () => {});
+        return sendJson(res, 200, { ok: true });
+      }
+      const dir = String(folder).trim();
+      if (!path.isAbsolute(dir)) return sendJson(res, 400, { error: 'Type a full folder path, for example D:\\Recordings' });
+      try { fs.mkdirSync(dir, { recursive: true }); fs.accessSync(dir, fs.constants.W_OK); } catch { return sendJson(res, 400, { error: 'LiveGoblin cannot save files in that folder.' }); }
+      await obs.call('SetRecordDirectory', { recordDirectory: dir });
+      return sendJson(res, 200, { folder: dir });
     }
     if (req.method === 'POST' && url.pathname === '/api/obs/source-toggle') {
       const body = await readJsonBody(req);
@@ -1991,6 +2255,7 @@ const server = http.createServer(async (req, res) => {
       if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
       try {
         const { outputActive } = await obs.call('ToggleReplayBuffer');
+        if (outputActive) await reallyStarted('GetReplayBufferStatus', 'Replay');
         await refreshObsState();
         return sendJson(res, 200, { ...state.obs, replayActive: outputActive });
       } catch (err) {
@@ -2010,6 +2275,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
       const mul = Math.max(0, Math.min(1, Number(body.volumeMul ?? 1)));
+      if (!Number.isFinite(mul)) return sendJson(res, 400, { error: 'The volume must be a number.' });
       await obs.call('SetInputVolume', { inputName: body.inputName, inputVolumeMul: mul });
       await refreshObsState();
       return sendJson(res, 200, state.obs);
@@ -2101,30 +2367,6 @@ const server = http.createServer(async (req, res) => {
         previewLatencyMs
       });
     }
-    if (req.method === 'POST' && url.pathname === '/api/obs/dual/setup') {
-      if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
-      const vScene = config.preferences.verticalScene || 'Vertical Live (9:16)';
-      try { await obs.call('CreateScene', { sceneName: vScene }); } catch {}
-      try {
-        await obs.call('CreateInput', {
-          sceneName: vScene,
-          inputName: 'LiveGoblin Vertical Overlay',
-          inputKind: 'browser_source',
-          inputSettings: {
-            url: `http://127.0.0.1:${PORT}/overlay?layout=9x16`,
-            width: 1080,
-            height: 1920
-          },
-          sceneItemEnabled: true
-        });
-      } catch {}
-      config.preferences.dualOutput = true;
-      config.preferences.verticalScene = vScene;
-      saveConfig(config);
-      await refreshObsState();
-      broadcast('preferences', config.preferences);
-      return sendJson(res, 200, { ok: true, obs: state.obs, preferences: config.preferences });
-    }
     if (req.method === 'POST' && url.pathname === '/api/obs/studio-mode') {
       const body = await readJsonBody(req);
       if (!state.obs.connected) return sendJson(res, 400, { error: 'OBS not connected' });
@@ -2146,17 +2388,18 @@ const server = http.createServer(async (req, res) => {
         toggleRecord: 'ToggleRecord',
         toggleVirtualCam: 'ToggleVirtualCam'
       };
-      const cmd = actionMap[body.action];
+      const cmd = Object.hasOwn(actionMap, String(body.action)) && actionMap[body.action];
       if (!cmd) return sendJson(res, 400, { error: 'Unknown OBS action' });
       if (body.action === 'toggleStream') {
         if (state.obs.streaming) { await stopObsStream(); return sendJson(res, 200, state.obs); }
-        if (goingLive) return sendJson(res, 409, { error: 'Already going live.' });
         const { streamServiceSettings: svc } = await obs.call('GetStreamServiceSettings');
         if (!svc?.key && !svc?.bearer_token) return sendJson(res, 400, { error: 'No stream key yet. Add a platform in the Multistream tab.' });
-        goingLive = true;
-        try { await startObsStream(); } finally { goingLive = false; }
+        await goLive(startObsStream);
         await refreshObsStats();
-      } else await obs.call(cmd);
+      } else {
+        const { outputActive } = await obs.call(cmd);
+        if (outputActive && body.action === 'toggleRecord') await reallyStarted('GetRecordStatus', 'Recording');
+      }
       await refreshObsState();
       return sendJson(res, 200, state.obs);
     }
@@ -2171,12 +2414,10 @@ const server = http.createServer(async (req, res) => {
         config.preferences.gameMode = Boolean(body.gameMode);
         resetStatsTimer();
       }
-      if (body.verticalScene !== undefined) config.preferences.verticalScene = String(body.verticalScene || 'Vertical Live (9:16)').trim();
-      if (body.mobileLayout !== undefined && ['compact', 'split', 'full'].includes(body.mobileLayout)) {
-        config.preferences.mobileLayout = body.mobileLayout;
-      }
+      if (PHONE_LAYOUTS.includes(body.phoneLayout)) config.preferences.phoneLayout = body.phoneLayout;
       saveConfig(config);
       broadcast('preferences', config.preferences);
+      refreshObsState();
       return sendJson(res, 200, config.preferences);
     }
     if (req.method === 'POST' && url.pathname === '/api/chat') {
@@ -2210,9 +2451,11 @@ const server = http.createServer(async (req, res) => {
       state.goal = {
         enabled: body.enabled !== undefined ? Boolean(body.enabled) : state.goal.enabled,
         title: String(body.title ?? state.goal.title).slice(0, 40),
-        current: Math.max(0, Number(body.current ?? state.goal.current) || 0),
-        target: Math.max(1, Number(body.target ?? state.goal.target) || 100)
+        current: Math.min(1e9, Math.max(0, Number(body.current ?? state.goal.current) || 0)),
+        target: Math.min(1e9, Math.max(1, Number(body.target ?? state.goal.target) || 100))
       };
+      config.goal = state.goal;
+      saveConfig(config);
       broadcast('goal_state', state.goal);
       return sendJson(res, 200, state.goal);
     }
@@ -2227,6 +2470,8 @@ const server = http.createServer(async (req, res) => {
         votes1: body.reset ? 0 : Math.max(0, Number(body.votes1 ?? state.poll.votes1) || 0),
         votes2: body.reset ? 0 : Math.max(0, Number(body.votes2 ?? state.poll.votes2) || 0)
       };
+      config.poll = { enabled: state.poll.enabled, question: state.poll.question, opt1: state.poll.opt1, opt2: state.poll.opt2 };
+      saveConfig(config);
       broadcast('poll_state', state.poll);
       return sendJson(res, 200, state.poll);
     }
@@ -2242,6 +2487,7 @@ const server = http.createServer(async (req, res) => {
       if (body.opacity !== undefined) config.overlayTheme.opacity = Math.max(20, Math.min(100, Number(body.opacity) || 86));
       if (body.showChat !== undefined) config.overlayTheme.showChat = Boolean(body.showChat);
       if (body.showLiveBadge !== undefined) config.overlayTheme.showLiveBadge = Boolean(body.showLiveBadge);
+      if (body.alertSound !== undefined) config.overlayTheme.alertSound = Boolean(body.alertSound);
       if (body.chatPos && ['bottom-left', 'bottom-right', 'top-left'].includes(body.chatPos)) config.overlayTheme.chatPos = body.chatPos;
       if (body.scale !== undefined) config.overlayTheme.scale = Math.max(80, Math.min(125, Number(body.scale) || 100));
       saveConfig(config);
@@ -2249,6 +2495,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, config.overlayTheme);
     }
     if (req.method === 'POST' && url.pathname === '/api/overlay/test-widgets') {
+      const real = testingWidgets ? null : { goal: state.goal, poll: state.poll, pinnedMessage: state.pinnedMessage };
       const viewerMsg = pushMessage({ platform: 'tiktok', user: 'TestViewer', text: '1 — This overlay looks super clean!' });
       const aiMsg = await triggerAiBanter({ force: true, personaId: 'nova' });
       state.goal = { enabled: true, title: state.goal.title || 'Follower Goal', current: 42, target: 100 };
@@ -2257,6 +2504,18 @@ const server = http.createServer(async (req, res) => {
       broadcast('goal_state', state.goal);
       broadcast('poll_state', state.poll);
       broadcast('pinned_message', state.pinnedMessage);
+      const shown = { goal: state.goal, poll: state.poll, pinnedMessage: state.pinnedMessage };
+      if (real) { // examples stay for 8 seconds, then your own goal, poll and pinned message come back
+        testingWidgets = true;
+        setTimeout(() => {
+          testingWidgets = false;
+          for (const [name, event] of [['goal', 'goal_state'], ['poll', 'poll_state'], ['pinnedMessage', 'pinned_message']]) {
+            if (state[name] && Object.keys(shown[name]).some((k) => k !== 'votes1' && k !== 'votes2' && state[name][k] !== shown[name][k])) continue; // you changed it meanwhile
+            state[name] = real[name];
+            broadcast(event, state[name]);
+          }
+        }, 8000);
+      }
       pushAlert({ type: 'sub', platform: 'youtube', user: 'CeeDog100', detail: 'subscribed' });
       pushAlert({ type: 'follow', platform: 'tiktok', user: 'Alex', detail: 'followed & liked' });
       return sendJson(res, 200, { ok: true, viewerMsg, aiMsg, goal: state.goal, poll: state.poll });
@@ -2344,7 +2603,7 @@ const server = http.createServer(async (req, res) => {
       config.ssnUrl = targetUrl;
       saveConfig(config);
       setSsn({ connected: false, url: targetUrl, lastError: null });
-      try {
+      const open = () => {
         const sock = new WebSocket(targetUrl);
         ssnWs = sock;
         const mine = () => ssnWs === sock;
@@ -2361,8 +2620,13 @@ const server = http.createServer(async (req, res) => {
           } catch {}
         });
         sock.on('error', (err) => mine() && setSsn({ connected: false, lastError: err?.message || 'Connection error' }));
-        sock.on('close', () => mine() && setSsn({ connected: false }));
-      } catch (err) {
+        sock.on('close', () => {
+          if (!mine()) return;
+          setSsn({ connected: false });
+          setTimeout(() => mine() && open(), 5000).unref();
+        });
+      };
+      try { open(); } catch (err) {
         setSsn({ lastError: err?.message || 'Invalid WebSocket address' });
       }
       return sendJson(res, 200, state.ssn);
@@ -2386,7 +2650,7 @@ const server = http.createServer(async (req, res) => {
       if (body.endpoint !== undefined) config.ai.endpoint = String(body.endpoint);
       if (body.model !== undefined) config.ai.model = String(body.model);
       state.aiError = null;
-      if (body.apiKey !== undefined && body.apiKey !== '' && !String(body.apiKey).startsWith('***')) {
+      if (body.apiKey && !String(body.apiKey).startsWith('***')) {
         config.ai.apiKey = String(body.apiKey).trim();
       }
       if (body.paused !== undefined) config.ai.paused = Boolean(body.paused);
@@ -2409,11 +2673,13 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 404, { error: 'Not found' });
   } catch (err) {
     if (res.headersSent) return res.end();
-    return sendJson(res, err?.status || 500, { error: redactSecrets(err?.message || 'Server error') });
+    const refused = Number(err?.code) >= 400 && Number(err?.code) < 700; // OBS says why it refused, for example an unknown scene
+    return sendJson(res, err?.status || (refused ? 400 : 500), { error: redactSecrets(err?.message || 'Server error') });
   }
 });
 
 wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024, verifyClient: ({ req, origin }) => LOCAL_HOSTS.has(req.headers.host) && (!origin || originAllowed(origin)) });
+wss.on('error', () => {}); // server.on('error') below reports it
 wss.on('connection', (ws) => {
   ws.send(JSON.stringify({ event: 'init', payload: maskedState() }));
 });
@@ -2457,9 +2723,10 @@ server.on('error', (err) => {
   console.error(err.code === 'EADDRINUSE' ? `Port ${PORT} is already in use. Is LiveGoblin already open?` : `Server error: ${err.message}`);
   process.exit(1);
 });
+if (config.output) { try { config.output = cleanOutput(config.output); } catch { config.output = null; } } // a damaged value must not keep the engine from starting
 server.listen(PORT, '127.0.0.1', () => {
   for (const name of Object.keys(CHAT)) {
-    if (config.chatAuto[name] && config.channels[name]) CHAT[name].start(config.channels[name]);
+    try { if (config.chatAuto[name] && config.channels[name]) CHAT[name].start(String(config.channels[name])); } catch (err) { console.error(`${name} chat: ${err.message}`); }
   }
   console.log(`LiveGoblin running at http://127.0.0.1:${PORT}`);
   console.log(`OBS 16:9 Overlay: http://127.0.0.1:${PORT}/overlay?layout=16x9`);
